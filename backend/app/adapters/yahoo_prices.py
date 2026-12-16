@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import math
-from typing import Iterable
+import os
+from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
 
 from app.adapters.base import MarketDataAdapter, RawResponseCache, utc_now_iso
+from app.config import BACKEND_DIR
 from app.schemas.data import DataSourceLimitInfo, PriceBarSchema
 
 
@@ -20,6 +21,13 @@ class YFinanceAdapter(MarketDataAdapter):
 
     def __init__(self, cache: RawResponseCache | None = None) -> None:
         self.cache = cache
+        # Keep yfinance tz/cookie cache inside project directory instead of ~/Library/Caches
+        tz_dir = Path(os.environ.get("YFINANCE_TZ_CACHE_DIR", str(BACKEND_DIR / "data" / "cache" / "py-yfinance")))
+        tz_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            yf.set_tz_cache_location(str(tz_dir))
+        except Exception:
+            pass
 
     def fetch_daily_prices(
         self,

@@ -13,6 +13,7 @@ venv/
 
 # Runtime Cache & DB (demo_snapshot is committed)
 backend/data/cache/
+.toolchain/
 
 # Node / Next.js
 frontend/node_modules/
