@@ -1,13 +1,130 @@
 # MarketMind AI
 
-An event-driven quantitative research agent for Indian equities (NSE large caps). It transforms corporate filings and financial news headlines into testable trading hypotheses backed by deterministic Python calculations.
+An event-driven quantitative research agent for Indian equities (20 NSE NIFTY 50 large caps + Nifty 50 benchmark). It turns corporate announcements and financial news headlines into testable trading hypotheses backed by deterministic Python calculations.
 
-> **Research Tool Only — Not Investment Advice:** MarketMind AI does not provide stock tips or personalized financial advice. Gemini only interprets text; all returns, abnormal returns, statistical tests, transaction costs, and backtests are computed deterministically in Python.
+> **Research Tool Only — Not Investment Advice:** MarketMind AI is an empirical research workbench, not a stock-tip app. **Gemini only interprets text** (structured event extraction and plain-language summaries grounded in computed metrics). Every return, abnormal return, signal, statistical test, transaction cost, and backtest is computed deterministically in Python (`pandas`, `numpy`, `scipy`). Never invent data or metrics; small samples (`N < 5`) are flagged explicitly.
+
+---
+
+## Architecture
+
+- **Backend (`backend/`)**: Python 3.14, FastAPI, Pandas, NumPy, SciPy, SQLite (`marketmind.db`) + Parquet (`prices.parquet`) + raw response disk cache (`data/cache/raw/`).
+- **LLM (`backend/app/extraction/`)**: `google-genai` SDK with strict Pydantic `response_schema`, configured via `GEMINI_MODEL` in `.env` (default `gemini-3.8-flash`). Cross-source deduplication and SEO noise filtering run before LLM calls.
+- **Quant Engine (`backend/app/quant/`)**:
+  - `calendar.py`: NSE trading calendar derived from `^NSEI` with IST (`Asia/Kolkata`) market-close (`15:30 IST`) and coarse-timestamp look-ahead alignment.
+  - `signals.py`: Trailing momentum (`5d`, `20d`, `60d`), relative momentum vs Nifty 50, realized volatility (`20d`, `60d` annualized), and causal abnormal volume (`Volume[t] / mean(Volume[t-20:t-1])`).
+  - `event_study.py`: Market-model OLS estimated strictly on `[-120, -11]` (ending before event window `[-5, +10]`), CAR horizons (`[-5,-1]`, `[0,0]`, `[0,+1]`, `[0,+3]`, `[0,+5]`, `[0,+10]`), parametric $t$-test & Wilcoxon signed-rank test (gated at `N >= 5`), and strictly prior historical event comparison (`published_at_ist < target.published_at_ist`).
+  - `costs.py`: Configurable Indian equity delivery charges (STT `0.1%` buy/sell, Stamp Duty `0.015%` buy-only, NSE transaction fee, SEBI fee, `18%` GST, sell-side DP charge `₹15.34`, slippage in bps).
+  - `backtest.py`: Long-only strategy triggered by qualifying positive events with abnormal volume on $D_0$, entered strictly at `Open[D0 + 1]`, held for `H` trading days, benchmarked against Nifty 50 with a chronological In-Sample / Out-of-Sample split.
+- **Frontend (`frontend/`)**: Next.js 15 App Router (TypeScript + Tailwind CSS) featuring Watchlist, Event Feed, Event-Study CAR Curve & Cohort Table, Strategy Backtest & OOS Split, Risk Profile & Disclosures, and Grounded Gemini Explanation.
+- **Demo Mode (`backend/data/demo_snapshot/`)**: Replays cached **real** prices, filings, and headlines cleanly labelled `DEMO MODE` when live feeds fail or `MARKETMIND_MODE=demo`.
+
+---
+
+## Free Data Sources & Known Limits
+
+| Domain | Adapter | Tested Status | Limits & Usage Terms |
+| :--- | :--- | :--- | :--- |
+| Daily OHLCV + Nifty 50 (`^NSEI`) | `YFinanceAdapter` | Active (`HTTP 200`) | Unofficial Yahoo Finance endpoint; personal/research use; rate-limited under bursts; relies on Yahoo `Adj Close` corporate-action adjustments. |
+| Corporate Filings | `NSERssFilingsAdapter` | Active (`HTTP 200`) | Rolling recent RSS window only (`Online_announcements.xml`, `Corporate_action.xml`); some items lack attachment links; NSE Terms restrict commercial redistribution; cloud IPs may be throttled. |
+| Historical & Live Headlines | `GoogleNewsRssAdapter` | Active (`HTTP 200`) | Max ~100 items per query; headline + publisher + outbound link only (no body text); older items can emit coarse hour timestamps (shifted to next session under strict mode); preserve publisher links. |
+| Financial Media RSS | `IndianFinancialRssAdapter` | Active (`HTTP 200`) | Rolling latest headlines from ET Markets, Livemint Markets, and Moneycontrol; headline metadata only per publisher copyright. |
+| Excluded Sources | BSE API / GDELT | Blocked / Timed out | `api.bseindia.com` returned `HTTP 403`; GDELT Doc 2.0 timed out on SSL handshake. Both excluded from MVP critical path. |
+
+---
 
 ## Known Limitations & Biases
-- **Survivorship Bias:** The 20-stock watchlist consists of current NIFTY 50 large-cap constituents, excluding delisted or demoted companies.
-- **Timestamp Precision:** Historical news RSS entries may carry coarse publication timestamps; strict look-ahead rules shift post-close (`>= 15:30 IST`) and coarse historical entries to the next NSE trading session.
-- **Free Data Constraints:** Live feeds (Yahoo Finance, NSE RSS, Google News RSS, Indian financial RSS) are subject to rate limits, rolling feed windows, and non-commercial research terms. See data-adapter documentation for details.
 
-## Setup
-*(Full setup, API, UI, and Cloud Run deployment instructions will be completed as milestones progress.)*
+1. **Survivorship Bias:** The 20-stock watchlist consists of current NIFTY 50 large caps, omitting delisted or demoted constituents.
+2. **Look-Ahead Protection:** News published at or after `15:30 IST`, on NSE holidays/weekends, or with coarse historical timestamps aligns to the next trading session ($D_0$). Strategy entry occurs at `Open[D0 + 1]` after $D_0$ volume is observed. Gemini never sees price or volume data during classification.
+3. **Small Sample Sizes:** Specific event-type/ticker cohorts may have `N < 5`; significance tests return `insufficient_sample` instead of misleading p-values.
+4. **Not Investment Advice:** Output is strictly for quantitative research and educational evaluation.
+
+---
+
+## Setup & Running Locally (Zero-Footprint Portable Mode)
+
+Every tool, package cache, and config can stay strictly inside this directory (ready to move onto an APFS external HDD):
+
+```bash
+# 1. Source portable environment (redirects Python/uv/pip/npm/yfinance/gcloud caches inside .toolchain/)
+source ./env.sh
+
+# 2. Bootstrap standalone Python 3.14 (via uv) and Node.js LTS inside .toolchain/
+./scripts/bootstrap_portable.sh
+
+# 3. Configure secrets
+cp .env.example .env
+# Edit .env and set GEMINI_API_KEY=... (and optionally GEMINI_MODEL=gemini-3.8-flash)
+```
+
+### Run the End-to-End Pipeline
+
+```bash
+source ./env.sh
+cd backend
+
+# 1. Ingest daily OHLCV prices + Nifty 50 benchmark
+.venv/bin/python scripts/ingest_prices.py --start 2024-06-01 --save-demo-snapshot
+
+# 2. Ingest NSE corporate filings + financial news (+ bounded historical Google News backfill)
+.venv/bin/python scripts/ingest_news.py --backfill --save-demo-snapshot
+
+# 3. Deduplicate & classify canonical events via Gemini (requires GEMINI_API_KEY in .env)
+.venv/bin/python scripts/extract_events.py --limit 100 --save-demo-snapshot
+
+# 4. Compute causal daily signals, align events to NSE sessions, and run quant summary
+.venv/bin/python scripts/run_quant_pipeline.py
+
+# 5. Run all unit & API tests
+.venv/bin/pytest -v
+
+# 6. Start FastAPI backend
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal:
+```bash
+source ./env.sh
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:3000`.
+
+---
+
+## Moving to an External APFS Drive & Clean Uninstall
+
+- **Move to External HDD:** Move the entire folder to `/Volumes/<YourAPFSDrive>/MarketMind-AI`, then run `source ./env.sh && ./scripts/bootstrap_portable.sh` to re-link `backend/.venv` to `.toolchain/python` on the new path.
+- **Complete Uninstall (Restore Laptop Storage):** Delete the project folder (or unplug the HDD) and run `./scripts/cleanup_host_caches.sh` (which removes `~/Library/Caches/py-yfinance` and `~/Library/Caches/pip` if any existed prior to using `env.sh`).
+
+---
+
+## Google Cloud Run Deployment (Ask Before Deploying)
+
+Using remote Google Cloud Build (`gcloud run deploy --source`, no local Docker VM needed):
+
+```bash
+# Optional: install portable gcloud inside .toolchain/
+INSTALL_GCLOUD=1 ./scripts/bootstrap_portable.sh
+source ./env.sh
+
+gcloud auth login
+gcloud config set project YOUR_GCP_PROJECT_ID
+
+# 1. Deploy FastAPI Backend
+gcloud run deploy marketmind-api \
+  --source ./backend \
+  --region asia-south1 \
+  --allow-unauthenticated \
+  --set-env-vars "GEMINI_MODEL=gemini-3.8-flash,MARKETMIND_MODE=demo" \
+  --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest"
+
+# 2. Deploy Next.js Frontend (point NEXT_PUBLIC_API_URL to backend URL)
+gcloud run deploy marketmind-web \
+  --source ./frontend \
+  --region asia-south1 \
+  --allow-unauthenticated \
+  --set-build-env-vars "NEXT_PUBLIC_API_URL=https://YOUR-API-URL.run.app"
+```
