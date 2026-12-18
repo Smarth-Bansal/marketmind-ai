@@ -465,7 +465,7 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || "GET").toUpperCase();
-  const maxAttempts = method === "GET" ? 2 : 1;
+  const maxAttempts = method === "GET" ? 3 : 1;
   let res: Response | null = null;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -477,8 +477,8 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       },
       cache: "no-store",
     });
-    if ((res.status === 429 || res.status === 503) && attempt + 1 < maxAttempts) {
-      await new Promise((resolve) => setTimeout(resolve, 600));
+    if ((res.status === 429 || res.status >= 502) && attempt + 1 < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
       continue;
     }
     break;

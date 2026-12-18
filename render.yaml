@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: marketmind-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: MARKETMIND_MODE
+        value: live
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: ENABLE_LIVE_POLLER
+        value: "true"
+      - key: LIVE_QUOTE_POLL_SECONDS
+        value: "15"
+      - key: LIVE_NEWS_POLL_SECONDS
+        value: "600"
+      - key: ENABLE_BACKLOG_PROCESSOR
+        value: "true"
+      - key: BACKLOG_BATCH_SIZE
+        value: "10"
+      - key: BACKLOG_BATCH_DELAY_SECONDS
+        value: "30.0"

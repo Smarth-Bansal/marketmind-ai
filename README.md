@@ -103,6 +103,22 @@ Open `http://localhost:3000`.
 
 ---
 
+## 100% Free-Tier Deployment (No Google Cloud: Render + Vercel)
+
+No credit card or Google Cloud project is required:
+
+1. **Deploy FastAPI Backend on Render Free Tier (`render.yaml`):**
+   - Go to [Render](https://dashboard.render.com/) -> **New +** -> **Blueprint** and connect your GitHub repository.
+   - Render automatically detects [`render.yaml`](render.yaml) (`free` plan, `singapore` region, Docker runtime).
+   - Enter your `GEMINI_API_KEY` when prompted and deploy. Render auto-seeds SQLite and `prices.parquet` on startup from `backend/data/demo_snapshot/` (`13,271` OHLCV bars + real extracted events) with no external storage bucket needed.
+   - Copy your Render URL (e.g., `https://marketmind-api.onrender.com`). *(Note: Render Free Tier spins down after 15 minutes idle and wakes in ~30–45 seconds on the next request.)*
+2. **Deploy Next.js 15 Frontend on Vercel Hobby:**
+   - Go to [Vercel](https://vercel.com/new), import your GitHub repository, set **Root Directory** to `frontend`.
+   - Add environment variable: `BACKEND_INTERNAL_URL=https://<your-render-app>.onrender.com`.
+   - Deploy cleanly on the free Hobby plan (`frontend/vercel.json` gives the `/api/[...path]` proxy a `60s` timeout to handle Render cold-start wake-ups).
+
+---
+
 ## Google Cloud Run Deployment
 
 > **Security Note:** Never commit `GEMINI_API_KEY` or `.env` to a public GitHub repository. Pass API keys via `.env` locally or environment variables / Secret Manager on Google Cloud Run.
