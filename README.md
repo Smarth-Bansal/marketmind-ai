@@ -8,15 +8,17 @@ An event-driven quantitative research agent for Indian equities (20 NSE NIFTY 50
 
 ## Architecture
 
-- **Backend (`backend/`)**: Python 3.14, FastAPI, Pandas, NumPy, SciPy, SQLite (`marketmind.db`) + Parquet (`prices.parquet`) + raw response disk cache (`data/cache/raw/`).
-- **LLM (`backend/app/extraction/`)**: `google-genai` SDK with strict Pydantic `response_schema`, configured via `GEMINI_MODEL` in `.env` (default `gemini-3.8-flash`). Cross-source deduplication and SEO noise filtering run before LLM calls.
-- **Quant Engine (`backend/app/quant/`)**:
+- **Backend (`backend/`)**: Python 3.14, FastAPI (GZip + WAL SQLite caching), Pandas, NumPy, SciPy, SQLite (`marketmind.db`) + Parquet (`prices.parquet`) + raw response disk cache (`data/cache/raw/`) + optional Google Cloud Storage persistence (`storage_gcs.py`).
+- **LLM (`backend/app/extraction/`)**: `google-genai` SDK with strict Pydantic `response_schema`, configured via `GEMINI_MODEL` in `.env` (default `gemini-3.8-flash`). Supports batched classification (`BatchExtractedEventsLLM`, `--batch-size 10`), SEO noise filtering, cross-source deduplication, and background backlog extraction.
+- **Quant Engine & Live Risk Manager (`backend/app/quant/`)**:
   - `calendar.py`: NSE trading calendar derived from `^NSEI` with IST (`Asia/Kolkata`) market-close (`15:30 IST`) and coarse-timestamp look-ahead alignment.
   - `signals.py`: Trailing momentum (`5d`, `20d`, `60d`), relative momentum vs Nifty 50, realized volatility (`20d`, `60d` annualized), and causal abnormal volume (`Volume[t] / mean(Volume[t-20:t-1])`).
   - `event_study.py`: Market-model OLS estimated strictly on `[-120, -11]` (ending before event window `[-5, +10]`), CAR horizons (`[-5,-1]`, `[0,0]`, `[0,+1]`, `[0,+3]`, `[0,+5]`, `[0,+10]`), parametric $t$-test & Wilcoxon signed-rank test (gated at `N >= 5`), and strictly prior historical event comparison (`published_at_ist < target.published_at_ist`).
   - `costs.py`: Configurable Indian equity delivery charges (STT `0.1%` buy/sell, Stamp Duty `0.015%` buy-only, NSE transaction fee, SEBI fee, `18%` GST, sell-side DP charge `₹15.34`, slippage in bps).
-  - `backtest.py`: Long-only strategy triggered by qualifying positive events with abnormal volume on $D_0$, entered strictly at `Open[D0 + 1]`, held for `H` trading days, benchmarked against Nifty 50 with a chronological In-Sample / Out-of-Sample split.
-- **Frontend (`frontend/`)**: Next.js 15 App Router (TypeScript + Tailwind CSS) featuring Watchlist, Event Feed, Event-Study CAR Curve & Cohort Table, Strategy Backtest & OOS Split, Risk Profile & Disclosures, and Grounded Gemini Explanation.
+  - `backtest.py`: Long-only strategy triggered by qualifying positive events with abnormal volume on $D_0$, entered strictly at `Open[D0 + 1]`, with no-chase (`max_d0_return`), hard stop-loss, trailing profit-lock exits, benchmarked against Nifty 50 with a chronological In-Sample / Out-of-Sample split.
+  - `risk_manager.py`: Live Trade Desk advisor (`BUY_SETUP` / `WATCH_SETUP` / `AVOID_NEGATIVE_NEWS`), configurable hard max-loss stop-loss, peak-reached trailing profit-lock (`trailing_activation_pct` + `trailing_drop_pct`), severe breaking-news exit filter, and 15-second intraday/session quote tracking.
+- **Frontend (`frontend/`)**: Next.js 15 App Router (TypeScript + Tailwind CSS + runtime `/api/[...path]` proxy) featuring **Live Trade Desk** (with What-If simulator, Refresh P&L, Reset P&L, and 15s auto-poll), Watchlist, Event Feed, Event-Study CAR Curve & Cohort Table, Strategy Backtest & OOS Split, Risk Profile & Disclosures, and Grounded Gemini Explanation.
+- **Documentation & Live Deployment:** Deployed on Google Cloud Run (**https://marketmind-web-ylt326l4rq-el.a.run.app**). See [KAGGLE_WRITEUP.md](KAGGLE_WRITEUP.md) for the full technical report.
 - **Demo Mode (`backend/data/demo_snapshot/`)**: Replays cached **real** prices, filings, and headlines cleanly labelled `DEMO MODE` when live feeds fail or `MARKETMIND_MODE=demo`.
 
 ---
@@ -101,7 +103,9 @@ Open `http://localhost:3000`.
 
 ---
 
-## Google Cloud Run Deployment (Ask Before Deploying)
+## Google Cloud Run Deployment
+
+> **Security Note:** Never commit `GEMINI_API_KEY` or `.env` to a public GitHub repository. Pass API keys via `.env` locally or environment variables / Secret Manager on Google Cloud Run.
 
 Using remote Google Cloud Build (`gcloud run deploy --source`, no local Docker VM needed):
 
@@ -118,13 +122,14 @@ gcloud run deploy marketmind-api \
   --source ./backend \
   --region asia-south1 \
   --allow-unauthenticated \
-  --set-env-vars "GEMINI_MODEL=gemini-3.8-flash,MARKETMIND_MODE=demo" \
-  --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest"
+  --cpu 2 --memory 2Gi --cpu-boost --concurrency 80 --max-instances 1 \
+  --set-env-vars "GEMINI_MODEL=gemini-3.8-flash,MARKETMIND_MODE=live,GCS_STATE_BUCKET=YOUR_STATE_BUCKET,GEMINI_API_KEY=YOUR_KEY"
 
-# 2. Deploy Next.js Frontend (point NEXT_PUBLIC_API_URL to backend URL)
+# 2. Deploy Next.js Frontend (server-side proxy uses BACKEND_INTERNAL_URL)
 gcloud run deploy marketmind-web \
   --source ./frontend \
   --region asia-south1 \
   --allow-unauthenticated \
-  --set-build-env-vars "NEXT_PUBLIC_API_URL=https://YOUR-API-URL.run.app"
+  --memory 512Mi --cpu-boost \
+  --set-env-vars "BACKEND_INTERNAL_URL=https://YOUR-API-URL.run.app"
 ```

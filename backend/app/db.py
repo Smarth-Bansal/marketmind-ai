@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Iterable
@@ -51,6 +54,7 @@ CREATE TABLE IF NOT EXISTS raw_items (
 
 CREATE INDEX IF NOT EXISTS idx_raw_items_ticker_pub ON raw_items(ticker, published_at_ist);
 CREATE INDEX IF NOT EXISTS idx_raw_items_cluster ON raw_items(dedup_cluster_id);
+CREATE INDEX IF NOT EXISTS idx_raw_items_canonical_ticker ON raw_items(is_canonical, ticker);
 
 CREATE TABLE IF NOT EXISTS extracted_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -75,6 +79,8 @@ CREATE TABLE IF NOT EXISTS extracted_events (
 
 CREATE INDEX IF NOT EXISTS idx_events_ticker_date ON extracted_events(ticker, event_trading_date);
 CREATE INDEX IF NOT EXISTS idx_events_type_dir ON extracted_events(event_type, direction);
+CREATE INDEX IF NOT EXISTS idx_events_relevant_pub ON extracted_events(is_relevant_corporate_event, published_at_ist DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_events_relevant_ticker_pub ON extracted_events(is_relevant_corporate_event, ticker, published_at_ist DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS daily_signals (
     ticker TEXT NOT NULL,
@@ -108,15 +114,56 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     result_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS trader_risk_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    capital_inr REAL NOT NULL DEFAULT 100000.0,
+    max_loss_pct REAL NOT NULL DEFAULT 3.0,
+    trailing_activation_pct REAL NOT NULL DEFAULT 2.0,
+    trailing_drop_pct REAL NOT NULL DEFAULT 1.5,
+    max_position_pct REAL NOT NULL DEFAULT 20.0,
+    max_holding_days INTEGER NOT NULL DEFAULT 10,
+    exit_on_negative_news INTEGER NOT NULL DEFAULT 1,
+    news_lookback_days INTEGER NOT NULL DEFAULT 3,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trader_positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL,
+    company TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    quantity REAL NOT NULL,
+    entry_price REAL NOT NULL,
+    entry_time_ist TEXT NOT NULL,
+    peak_price REAL NOT NULL,
+    peak_time_ist TEXT NOT NULL,
+    max_loss_pct REAL NOT NULL,
+    trailing_activation_pct REAL NOT NULL,
+    trailing_drop_pct REAL NOT NULL,
+    max_holding_days INTEGER NOT NULL DEFAULT 10,
+    exit_on_negative_news INTEGER NOT NULL DEFAULT 1,
+    event_id INTEGER,
+    notes TEXT NOT NULL DEFAULT '',
+    exit_price REAL,
+    exit_time_ist TEXT,
+    exit_reason TEXT,
+    realized_net_pnl_inr REAL,
+    realized_net_return REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_trader_positions_status ON trader_positions(status, ticker);
 """
 
 
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
-    """Open a SQLite connection with row factory and foreign keys enabled."""
+    """Open a SQLite connection with row factory, WAL mode, busy timeout, and foreign keys enabled."""
     path = db_path or get_settings().db_file
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
@@ -127,6 +174,9 @@ def init_db(settings: Settings | None = None, db_path: Path | None = None) -> No
     conn = get_connection(db_path or cfg.db_file)
     try:
         conn.executescript(SCHEMA_SQL)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(trader_risk_config)").fetchall()}
+        if "news_lookback_days" not in cols:
+            conn.execute("ALTER TABLE trader_risk_config ADD COLUMN news_lookback_days INTEGER NOT NULL DEFAULT 3")
         for stock in WATCHLIST:
             conn.execute(
                 """
@@ -140,6 +190,11 @@ def init_db(settings: Settings | None = None, db_path: Path | None = None) -> No
                 """,
                 (stock.ticker, stock.yahoo_symbol, stock.company_name, stock.sector, json.dumps(list(stock.aliases))),
             )
+        now_utc = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        conn.execute(
+            "INSERT OR IGNORE INTO trader_risk_config (id, updated_at) VALUES (1, ?)",
+            (now_utc,),
+        )
         conn.commit()
     finally:
         conn.close()
@@ -244,3 +299,97 @@ def load_prices_parquet(parquet_path: Path | None = None) -> pd.DataFrame:
         return pd.DataFrame(columns=PRICE_COLUMNS)
     df = pd.read_parquet(path)
     return df.sort_values(["ticker", "date"]).reset_index(drop=True)
+
+
+def seed_cache_from_demo_snapshot(settings: Settings | None = None) -> dict[str, int]:
+    """Seed empty runtime cache (e.g. fresh Cloud Run container) from bundled demo_snapshot."""
+    cfg = settings or get_settings()
+    seeded_prices = 0
+    seeded_events = 0
+
+    demo_pq = cfg.demo_snapshot_path / "prices.parquet"
+    if not cfg.parquet_file.exists() and demo_pq.exists():
+        cfg.parquet_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(demo_pq, cfg.parquet_file)
+        seeded_prices = 1
+
+    init_db(cfg)
+    demo_ev = cfg.demo_snapshot_path / "extracted_events.json"
+    if not demo_ev.exists():
+        return {"seeded_prices": seeded_prices, "seeded_events": 0}
+
+    conn = get_connection(cfg.db_file)
+    try:
+        existing_cnt = int(conn.execute("SELECT COUNT(*) FROM extracted_events").fetchone()[0])
+        if existing_cnt > 0:
+            return {"seeded_prices": seeded_prices, "seeded_events": 0}
+
+        rows = json.loads(demo_ev.read_text(encoding="utf-8"))
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        for r in rows:
+            ticker = str(r.get("ticker") or "")
+            title = str(r.get("title") or r.get("key_catalyst") or "")
+            url = str(r.get("source_link") or r.get("url") or "")
+            pub_ist = str(r.get("published_at_ist") or now_iso)
+            seed = f"{ticker}|{title.lower().strip()}|{url}|{pub_ist}"
+            dedup_hash = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
+
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO raw_items (
+                    dedup_hash, is_canonical, source_adapter, source_name, ticker,
+                    title, summary, url, published_at_utc, published_at_ist,
+                    timestamp_precision, raw_cache_key, ingested_at
+                ) VALUES (?, 1, ?, ?, ?, ?, '', ?, ?, ?, ?, 'demo_seed', ?)
+                """,
+                (
+                    dedup_hash,
+                    str(r.get("source_adapter") or "demo_replay"),
+                    str(r.get("source_name") or "Demo Snapshot"),
+                    ticker or None,
+                    title,
+                    url,
+                    pub_ist,
+                    pub_ist,
+                    str(r.get("timestamp_precision") or "exact"),
+                    now_iso,
+                ),
+            )
+            raw_row = conn.execute("SELECT id FROM raw_items WHERE dedup_hash = ?", (dedup_hash,)).fetchone()
+            if raw_row is None:
+                continue
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO extracted_events (
+                    raw_item_id, is_relevant_corporate_event, company, ticker,
+                    event_type, direction, sentiment_label, sentiment_score,
+                    confidence, key_catalyst, source_link, published_at_ist,
+                    event_trading_date, alignment_rule, model_name, prompt_version, extracted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    raw_row["id"],
+                    1 if r.get("is_relevant_corporate_event", 1) else 0,
+                    str(r.get("company") or ticker),
+                    ticker,
+                    str(r.get("event_type") or "non_material"),
+                    str(r.get("direction") or "neutral"),
+                    str(r.get("sentiment_label") or "neutral"),
+                    float(r.get("sentiment_score", 0.0)),
+                    float(r.get("confidence", 0.0)),
+                    str(r.get("key_catalyst") or title[:200]),
+                    url,
+                    pub_ist,
+                    r.get("event_trading_date"),
+                    r.get("alignment_rule"),
+                    str(r.get("model_name") or cfg.gemini_model),
+                    str(r.get("prompt_version") or cfg.prompt_version),
+                    str(r.get("extracted_at") or now_iso),
+                ),
+            )
+            if cur.rowcount == 1:
+                seeded_events += 1
+        conn.commit()
+        return {"seeded_prices": seeded_prices, "seeded_events": seeded_events}
+    finally:
+        conn.close()

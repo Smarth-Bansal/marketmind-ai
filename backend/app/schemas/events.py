@@ -38,6 +38,18 @@ class ExtractedEventLLM(BaseModel):
     key_catalyst: str = Field(max_length=240, description="One-sentence summary of the corporate catalyst stated in the text.")
 
 
+class BatchExtractedEventItemLLM(ExtractedEventLLM):
+    """Single item in a batched Gemini extraction response."""
+
+    raw_item_id: int = Field(description="Exact raw_item_id from the input item.")
+
+
+class BatchExtractedEventsLLM(BaseModel):
+    """Structured JSON wrapper for batched Gemini event extraction."""
+
+    items: list[BatchExtractedEventItemLLM]
+
+
 class ExtractedEventRecord(BaseModel):
     """Persisted event record combining LLM classification with metadata and aligned trading date."""
 

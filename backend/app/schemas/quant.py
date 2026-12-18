@@ -102,6 +102,10 @@ class BacktestRequestSchema(BaseModel):
     allowed_event_types: list[str] = Field(
         default_factory=lambda: ["earnings", "regulation", "m_and_a", "leadership", "sector"]
     )
+    stop_loss_pct: float | None = Field(default=None, gt=0.0, le=50.0)
+    trailing_activation_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    trailing_drop_pct: float | None = Field(default=None, gt=0.0, le=50.0)
+    max_d0_return: float | None = Field(default=None, ge=-0.20, le=0.50)
     costs: IndianCostConfigSchema = Field(default_factory=IndianCostConfigSchema)
 
 

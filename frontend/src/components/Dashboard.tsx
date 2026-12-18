@@ -9,22 +9,35 @@ import {
   type ExplanationResponse,
   type RuntimeMode,
   type RuntimeStatus,
+  type TraderDeskResponse,
   type WatchlistResponse,
 } from "@/lib/api";
 import { fmtInr, fmtNum, fmtPct, pctColor } from "@/lib/format";
 import { CarCurveChart, EquityCurveChart } from "@/components/Charts";
+import TradeDesk from "@/components/TradeDesk";
 
-type TabKey = "watchlist" | "events" | "study" | "backtest" | "risk";
+type TabKey = "desk" | "watchlist" | "events" | "study" | "backtest" | "risk";
 
 export default function Dashboard() {
-  const [tab, setTab] = useState<TabKey>("watchlist");
+  const [tab, setTab] = useState<TabKey>("desk");
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [watchlist, setWatchlist] = useState<WatchlistResponse | null>(null);
+  const [traderDesk, setTraderDesk] = useState<TraderDeskResponse | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
+  const [refreshingLive, setRefreshingLive] = useState<boolean>(false);
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
   const [events, setEvents] = useState<EventFeedItem[]>([]);
   const [eventsTotal, setEventsTotal] = useState<number>(0);
+  const [eventsLoaded, setEventsLoaded] = useState<boolean>(false);
+  const [eventsLimit, setEventsLimit] = useState<number>(100);
   const [selectedEvent, setSelectedEvent] = useState<EventFeedItem | null>(null);
+  const [selectedEventId, setSelectedEventId] = useState<number | null>(null);
   const [study, setStudy] = useState<EventStudyResult | null>(null);
   const [backtest, setBacktest] = useState<BacktestResult | null>(null);
+  const [loadingWatchlist, setLoadingWatchlist] = useState<boolean>(false);
+  const [loadingEvents, setLoadingEvents] = useState<boolean>(false);
+  const [loadingStudy, setLoadingStudy] = useState<boolean>(false);
+  const [loadingBacktest, setLoadingBacktest] = useState<boolean>(false);
   const [explanation, setExplanation] = useState<ExplanationResponse | null>(null);
   const [explainErr, setExplainErr] = useState<string | null>(null);
   const [loadingExplain, setLoadingExplain] = useState(false);
@@ -37,77 +50,238 @@ export default function Dashboard() {
   const [minConf, setMinConf] = useState(0);
 
   // Backtest params
-  const [minAbnVol, setMinAbnVol] = useState(1.5);
-  const [holdingDays, setHoldingDays] = useState(5);
-  const [btMinConf, setBtMinConf] = useState(0.7);
+  const [catalystPreset, setCatalystPreset] = useState<"m_and_a_earnings" | "m_and_a" | "all">("m_and_a_earnings");
+  const [minAbnVol, setMinAbnVol] = useState(1.0);
+  const [holdingDays, setHoldingDays] = useState(10);
+  const [btMinConf, setBtMinConf] = useState(0.75);
+  const [btStopLoss, setBtStopLoss] = useState(3.0);
+  const [btTrailAct, setBtTrailAct] = useState(2.0);
+  const [btTrailDrop, setBtTrailDrop] = useState(1.5);
+  const [btMaxD0Chase, setBtMaxD0Chase] = useState(1.5);
   const [slippageBps, setSlippageBps] = useState(5);
   const [oosSplit, setOosSplit] = useState(0.65);
 
-  const loadCore = useCallback(async () => {
+  const loadDeskAndStatus = useCallback(async () => {
     try {
       setError(null);
-      const [st, wl, evs, bt] = await Promise.all([
-        api.getStatus(),
-        api.getWatchlist(),
-        api.getEvents({
-          ticker: filterTicker || undefined,
-          event_type: filterType || undefined,
-          direction: filterDir || undefined,
-          min_confidence: minConf,
-          limit: 100,
-        }),
-        api.runBacktest({
-          min_abn_vol_ratio: minAbnVol,
-          min_confidence: btMinConf,
-          holding_days: holdingDays,
-          oos_split_ratio: oosSplit,
-          costs: {
-            stt_rate: 0.001,
-            stamp_duty_buy_rate: 0.00015,
-            exchange_txn_rate: 0.0000325,
-            sebi_fee_rate: 0.000001,
-            brokerage_rate: 0.0,
-            gst_rate: 0.18,
-            dp_charge_sell_inr: 15.34,
-            slippage_bps: slippageBps,
-          },
-        }),
-      ]);
+      const [st, td] = await Promise.all([api.getStatus(), api.getTraderDesk()]);
       setStatus(st);
-      setWatchlist(wl);
-      setEvents(evs.events);
-      setEventsTotal(evs.total);
-      setBacktest(bt);
-
-      if (evs.events.length > 0) {
-        const current = evs.events[0];
-        setSelectedEvent((prev) => prev ?? current);
-      }
+      setTraderDesk(td);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to connect to FastAPI backend");
     }
-  }, [filterTicker, filterType, filterDir, minConf, minAbnVol, holdingDays, btMinConf, slippageBps, oosSplit]);
+  }, []);
 
-  useEffect(() => {
-    loadCore();
-  }, [loadCore]);
-
-  const inspectEvent = async (ev: EventFeedItem) => {
-    setSelectedEvent(ev);
-    setExplanation(null);
-    setExplainErr(null);
-    setTab("study");
+  const loadWatchlist = useCallback(async () => {
+    setLoadingWatchlist(true);
     try {
-      const res = await api.getEventStudy(ev.id);
-      setStudy(res);
+      const wl = await api.getWatchlist();
+      setWatchlist(wl);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load event study");
+      setError(e instanceof Error ? e.message : "Failed to load watchlist");
+    } finally {
+      setLoadingWatchlist(false);
+    }
+  }, []);
+
+  const loadEvents = useCallback(async () => {
+    setLoadingEvents(true);
+    try {
+      const evs = await api.getEvents({
+        ticker: filterTicker || undefined,
+        event_type: filterType || undefined,
+        direction: filterDir || undefined,
+        min_confidence: minConf,
+        limit: eventsLimit,
+      });
+      setEvents(evs.events);
+      setEventsTotal(evs.total);
+      setEventsLoaded(true);
+      if (evs.events.length > 0) {
+        const current = evs.events[0];
+        setSelectedEvent((prev) => prev ?? current);
+        setSelectedEventId((prev) => prev ?? current.id);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load events");
+    } finally {
+      setLoadingEvents(false);
+    }
+  }, [filterTicker, filterType, filterDir, minConf, eventsLimit]);
+
+  const loadBacktest = useCallback(async () => {
+    setLoadingBacktest(true);
+    try {
+      setError(null);
+      const allowedTypes =
+        catalystPreset === "m_and_a"
+          ? ["m_and_a"]
+          : catalystPreset === "m_and_a_earnings"
+            ? ["m_and_a", "earnings"]
+            : ["earnings", "regulation", "m_and_a", "leadership", "sector"];
+
+      const bt = await api.runBacktest({
+        min_abn_vol_ratio: minAbnVol,
+        min_confidence: btMinConf,
+        holding_days: holdingDays,
+        oos_split_ratio: oosSplit,
+        allowed_event_types: allowedTypes,
+        stop_loss_pct: btStopLoss > 0 ? btStopLoss : null,
+        trailing_activation_pct: btTrailDrop > 0 ? btTrailAct : null,
+        trailing_drop_pct: btTrailDrop > 0 ? btTrailDrop : null,
+        max_d0_return: btMaxD0Chase / 100.0,
+        costs: {
+          stt_rate: 0.001,
+          stamp_duty_buy_rate: 0.00015,
+          exchange_txn_rate: 0.0000325,
+          sebi_fee_rate: 0.000001,
+          brokerage_rate: 0.0,
+          gst_rate: 0.18,
+          dp_charge_sell_inr: 15.34,
+          slippage_bps: slippageBps,
+        },
+      });
+      setBacktest(bt);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to run backtest");
+    } finally {
+      setLoadingBacktest(false);
+    }
+  }, [
+    catalystPreset,
+    minAbnVol,
+    holdingDays,
+    btMinConf,
+    btStopLoss,
+    btTrailAct,
+    btTrailDrop,
+    btMaxD0Chase,
+    slippageBps,
+    oosSplit,
+  ]);
+
+  // Initial fast mount: only load Desk + Status + Watchlist (do not block on heavy Events or Backtest)
+  useEffect(() => {
+    void loadDeskAndStatus();
+    void loadWatchlist();
+  }, [loadDeskAndStatus, loadWatchlist]);
+
+  // Lazy-load tab data when user switches to Watchlist, Events, or Backtest
+  useEffect(() => {
+    if (tab === "watchlist" && !watchlist && !loadingWatchlist) {
+      void loadWatchlist();
+    } else if (tab === "events") {
+      void loadEvents();
+    } else if (tab === "backtest" && !backtest && !loadingBacktest) {
+      void loadBacktest();
+    }
+  }, [tab, watchlist, loadingWatchlist, backtest, loadingBacktest, loadWatchlist, loadEvents, loadBacktest]);
+
+  // Smart active-tab background poll every 15s (only when browser tab is visible)
+  useEffect(() => {
+    if (!autoRefresh || status?.mode !== "live") return;
+    const timer = setInterval(async () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      try {
+        const lq = await api.getLiveQuotes(false);
+        const nifty = lq.quotes?.NIFTY50;
+        if (nifty) {
+          setWatchlist((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  market_session: lq.market_session,
+                  is_market_open: lq.is_market_open,
+                  live_quotes_updated_at_ist: lq.updated_at_ist ?? prev.live_quotes_updated_at_ist,
+                  benchmark: {
+                    ...prev.benchmark,
+                    live_price: nifty.live_price,
+                    live_change_pct: nifty.live_change_pct,
+                  },
+                }
+              : prev,
+          );
+        }
+        if (tab === "desk") {
+          const [st, td] = await Promise.all([api.getStatus(), api.getTraderDesk()]);
+          setStatus(st);
+          setTraderDesk(td);
+        } else if (tab === "watchlist") {
+          const [st, wl] = await Promise.all([api.getStatus(), api.getWatchlist()]);
+          setStatus(st);
+          setWatchlist(wl);
+        } else if (tab === "events") {
+          const [st, evs] = await Promise.all([
+            api.getStatus(),
+            api.getEvents({
+              ticker: filterTicker || undefined,
+              event_type: filterType || undefined,
+              direction: filterDir || undefined,
+              min_confidence: minConf,
+              limit: eventsLimit,
+            }),
+          ]);
+          setStatus(st);
+          setEvents(evs.events);
+          setEventsTotal(evs.total);
+          setEventsLoaded(true);
+        } else {
+          const st = await api.getStatus();
+          setStatus(st);
+        }
+      } catch {
+        // Silent background poll retry on next tick
+      }
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, status?.mode, tab, filterTicker, filterType, filterDir, minConf, eventsLimit]);
+
+  const handleRefreshLiveNow = async () => {
+    setRefreshingLive(true);
+    setError(null);
+    try {
+      const resp = await api.refreshLiveFeed(20, true);
+      setLiveMessage(resp.message);
+      await Promise.all([
+        loadDeskAndStatus(),
+        loadWatchlist(),
+        ...(tab === "events" ? [loadEvents()] : []),
+        ...(tab === "backtest" ? [loadBacktest()] : []),
+      ]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Live refresh failed");
+    } finally {
+      setRefreshingLive(false);
     }
   };
 
+  const inspectEventById = async (eventId: number, evItem?: EventFeedItem | null) => {
+    const matched = evItem ?? events.find((e) => e.id === eventId) ?? null;
+    setSelectedEventId(eventId);
+    setSelectedEvent(matched);
+    setExplanation(null);
+    setExplainErr(null);
+    setLoadingStudy(true);
+    setTab("study");
+    try {
+      const res = await api.getEventStudy(eventId);
+      setStudy(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load event study");
+    } finally {
+      setLoadingStudy(false);
+    }
+  };
+
+  const inspectEvent = async (ev: EventFeedItem) => {
+    await inspectEventById(ev.id, ev);
+  };
+
   const runCohortStudy = async () => {
+    setLoadingStudy(true);
     try {
       setSelectedEvent(null);
+      setSelectedEventId(null);
       setExplanation(null);
       setExplainErr(null);
       const res = await api.getCohortStudy({
@@ -118,15 +292,18 @@ export default function Dashboard() {
       setStudy(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Cohort study failed");
+    } finally {
+      setLoadingStudy(false);
     }
   };
 
   const handleExplain = async () => {
-    if (!selectedEvent) return;
+    const targetId = selectedEvent?.id ?? selectedEventId;
+    if (!targetId) return;
     setLoadingExplain(true);
     setExplainErr(null);
     try {
-      const resp = await api.explainEvent(selectedEvent.id);
+      const resp = await api.explainEvent(targetId);
       setExplanation(resp);
     } catch (e) {
       setExplainErr(e instanceof Error ? e.message : "Explanation request failed");
@@ -138,15 +315,28 @@ export default function Dashboard() {
   const toggleMode = async (mode: RuntimeMode) => {
     await api.setMode(mode);
     setSelectedEvent(null);
+    setSelectedEventId(null);
     setStudy(null);
     setExplanation(null);
-    await loadCore();
+    setBacktest(null);
+    setEvents([]);
+    setEventsLoaded(false);
+    await Promise.all([
+      loadDeskAndStatus(),
+      loadWatchlist(),
+      ...(tab === "events" ? [loadEvents()] : []),
+      ...(tab === "backtest" ? [loadBacktest()] : []),
+    ]);
   };
 
   const runBacktestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await loadCore();
+    await loadBacktest();
   };
+
+  const headerSession = traderDesk?.market_session ?? watchlist?.market_session;
+  const headerIsOpen = traderDesk?.is_market_open ?? watchlist?.is_market_open ?? false;
+  const headerUpdatedAt = traderDesk?.quotes_updated_at_ist ?? watchlist?.live_quotes_updated_at_ist;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
@@ -169,16 +359,52 @@ export default function Dashboard() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {watchlist?.benchmark?.close && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {headerSession && (
+            <div
+              title="Yahoo Finance feed may lag ~15 min intraday; personal/research use only"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-[11px]"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  headerIsOpen ? "animate-pulse bg-emerald-400" : "bg-slate-500"
+                }`}
+              />
+              <span className="font-medium text-slate-200">{headerSession}</span>
+              {headerUpdatedAt && (
+                <span className="text-slate-400">• {headerUpdatedAt.slice(11, 19)} IST</span>
+              )}
+            </div>
+          )}
+          {(watchlist?.benchmark?.live_price ?? watchlist?.benchmark?.close) && (
             <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs">
               <span className="text-slate-400">NIFTY 50: </span>
-              <span className="font-semibold text-white">{fmtNum(watchlist.benchmark.close, 1)}</span>{" "}
-              <span className={pctColor(watchlist.benchmark.ret_1d)}>
-                ({fmtPct(watchlist.benchmark.ret_1d)})
+              <span className="font-semibold text-white">
+                {fmtNum(watchlist.benchmark.live_price ?? watchlist.benchmark.close, 1)}
+              </span>{" "}
+              <span className={pctColor(watchlist.benchmark.live_change_pct ?? watchlist.benchmark.ret_1d)}>
+                ({fmtPct(watchlist.benchmark.live_change_pct ?? watchlist.benchmark.ret_1d)})
               </span>
             </div>
           )}
+          <button
+            onClick={() => setAutoRefresh((prev) => !prev)}
+            disabled={status?.mode === "demo"}
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+              autoRefresh && status?.mode === "live"
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                : "border-slate-800 bg-slate-900 text-slate-400 hover:text-white"
+            }`}
+          >
+            Auto-Poll 15s: {autoRefresh && status?.mode === "live" ? "ON" : "OFF"}
+          </button>
+          <button
+            onClick={handleRefreshLiveNow}
+            disabled={refreshingLive || status?.mode === "demo"}
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            {refreshingLive ? "Refreshing Feeds..." : "Refresh Live Now"}
+          </button>
           <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
             <button
               onClick={() => toggleMode("live")}
@@ -201,6 +427,14 @@ export default function Dashboard() {
       </header>
 
       {/* Banners */}
+      {liveMessage && (
+        <div className="mb-4 flex items-center justify-between rounded-lg border border-sky-500/40 bg-sky-950/30 px-4 py-2 text-xs text-sky-200">
+          <span>{liveMessage}</span>
+          <button onClick={() => setLiveMessage(null)} className="text-sky-400 hover:text-white ml-4">
+            ✕
+          </button>
+        </div>
+      )}
       {status?.demo_banner && (
         <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
           {status.demo_banner}
@@ -221,25 +455,54 @@ export default function Dashboard() {
             <div className="text-[11px] text-slate-500">Latest: {status.latest_price_date ?? "—"}</div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Ingested Filings & News</div>
-            <div className="mt-1 text-lg font-semibold text-white">{status.counts.raw_items.toLocaleString()}</div>
-            <div className="text-[11px] text-slate-500">Canonical: {status.counts.canonical_items.toLocaleString()}</div>
+            <div className="flex items-center justify-between">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">News Search &amp; Backlog</div>
+              {(status.news_search_active || status.backlog_processor_active) && (
+                <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-300">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                  Live
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-lg font-semibold text-white">
+              {(status.counts.processed_canonical_items ?? 0).toLocaleString()} /{" "}
+              {status.counts.canonical_items.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Queued: {(status.counts.pending_canonical_items ?? 0).toLocaleString()}
+              {status.last_news_search_at_ist ? ` • Search ${status.last_news_search_at_ist.slice(11, 16)} IST` : ""}
+            </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <div className="text-[11px] uppercase tracking-wider text-slate-400">Extracted Events</div>
             <div className="mt-1 text-lg font-semibold text-white">{status.counts.extracted_events.toLocaleString()}</div>
             <div className="text-[11px] text-slate-500">
-              Gemini Key: {status.gemini_configured ? "Configured" : "Not Set"}
+              {status.last_backlog_error
+                ? status.last_backlog_error.slice(0, 48)
+                : `Total raw: ${status.counts.raw_items.toLocaleString()} • Gemini ${status.gemini_configured ? "Ready" : "Off"}`}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <div className="text-[11px] uppercase tracking-wider text-slate-400">OOS Backtest Net</div>
-            <div className={`mt-1 text-lg font-semibold ${pctColor(backtest?.out_of_sample?.total_return_net)}`}>
-              {fmtPct(backtest?.out_of_sample?.total_return_net)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              Trades: {backtest?.out_of_sample?.n_trades ?? 0} (Split: {backtest?.split_date ?? "—"})
-            </div>
+            {backtest ? (
+              <>
+                <div className={`mt-1 text-lg font-semibold ${pctColor(backtest.out_of_sample?.total_return_net)}`}>
+                  {fmtPct(backtest.out_of_sample?.total_return_net)}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Trades: {backtest.out_of_sample?.n_trades ?? 0} (Split: {backtest.split_date ?? "—"})
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setTab("backtest")}
+                className="mt-1 text-left text-sm font-semibold text-emerald-400 hover:text-emerald-300"
+              >
+                {loadingBacktest ? "Running Backtest..." : "Run Backtest →"}
+                <div className="text-[11px] font-normal text-slate-500">Loads on demand in Tab 5</div>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -248,11 +511,19 @@ export default function Dashboard() {
       <nav className="mb-5 flex flex-wrap gap-2 border-b border-slate-800 pb-3 text-sm">
         {(
           [
-            ["watchlist", "1. Watchlist (20 NSE)"],
-            ["events", `2. Event Feed (${eventsTotal})`],
-            ["study", "3. Event Study & Explanation"],
-            ["backtest", "4. Strategy Backtest & OOS"],
-            ["risk", "5. Risk Profile & Data Limits"],
+            [
+              "desk",
+              `1. Live Trade Desk (${traderDesk?.open_positions.length ?? 0}${
+                (traderDesk?.portfolio_summary.urgent_sell_count ?? 0) > 0
+                  ? ` • ${traderDesk?.portfolio_summary.urgent_sell_count} SELL`
+                  : ""
+              })`,
+            ],
+            ["watchlist", "2. Watchlist (20 NSE)"],
+            ["events", `3. Event Feed (${(eventsLoaded ? eventsTotal : status?.counts.extracted_events) ?? 0})`],
+            ["study", "4. Event Study & Explanation"],
+            ["backtest", "5. Strategy Backtest & OOS"],
+            ["risk", "6. Risk Profile & Data Limits"],
           ] as [TabKey, string][]
         ).map(([key, label]) => (
           <button
@@ -269,7 +540,23 @@ export default function Dashboard() {
         ))}
       </nav>
 
-      {/* TAB 1: WATCHLIST */}
+      {/* TAB 1: LIVE TRADE DESK & RISK MANAGER */}
+      {tab === "desk" && (
+        <TradeDesk
+          desk={traderDesk}
+          onChanged={loadDeskAndStatus}
+          onInspectEventId={(eventId) => {
+            void inspectEventById(eventId);
+          }}
+        />
+      )}
+
+      {/* TAB 2: WATCHLIST */}
+      {tab === "watchlist" && !watchlist && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">
+          Loading 20-stock NSE Watchlist...
+        </div>
+      )}
       {tab === "watchlist" && watchlist && (
         <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50">
           <table className="w-full text-left text-xs">
@@ -277,7 +564,7 @@ export default function Dashboard() {
               <tr>
                 <th className="px-3 py-3">Ticker</th>
                 <th className="px-3 py-3">Sector</th>
-                <th className="px-3 py-3 text-right">Close (INR)</th>
+                <th className="px-3 py-3 text-right">Live / Close</th>
                 <th className="px-3 py-3 text-right">1D %</th>
                 <th className="px-3 py-3 text-right">5D Mom</th>
                 <th className="px-3 py-3 text-right">20D Mom</th>
@@ -288,40 +575,50 @@ export default function Dashboard() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {watchlist.stocks.map((s) => (
-                <tr
-                  key={s.ticker}
-                  onClick={() => {
-                    setFilterTicker(s.ticker);
-                    setTab("events");
-                  }}
-                  className="cursor-pointer hover:bg-slate-800/50 transition"
-                >
-                  <td className="px-3 py-2.5 font-semibold text-white">
-                    {s.ticker}
-                    <div className="text-[11px] font-normal text-slate-400">{s.company_name}</div>
-                  </td>
-                  <td className="px-3 py-2.5 text-slate-300">{s.sector}</td>
-                  <td className="px-3 py-2.5 text-right font-mono text-white">{fmtNum(s.close, 2)}</td>
-                  <td className={`px-3 py-2.5 text-right font-mono ${pctColor(s.ret_1d)}`}>{fmtPct(s.ret_1d)}</td>
-                  <td className={`px-3 py-2.5 text-right font-mono ${pctColor(s.mom_5d)}`}>{fmtPct(s.mom_5d)}</td>
-                  <td className={`px-3 py-2.5 text-right font-mono ${pctColor(s.mom_20d)}`}>{fmtPct(s.mom_20d)}</td>
-                  <td className={`px-3 py-2.5 text-right font-mono ${pctColor(s.rel_mom_20d)}`}>{fmtPct(s.rel_mom_20d)}</td>
-                  <td className="px-3 py-2.5 text-right font-mono text-slate-300">{fmtPct(s.vol_20d)}</td>
-                  <td className="px-3 py-2.5 text-right font-mono">
-                    <span
-                      className={`rounded px-1.5 py-0.5 ${
-                        (s.abn_vol_ratio ?? 0) >= 1.5
-                          ? "bg-amber-500/20 text-amber-300 font-semibold"
-                          : "text-slate-300"
-                      }`}
-                    >
-                      {s.abn_vol_ratio !== null ? `${s.abn_vol_ratio.toFixed(2)}x` : "—"}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-slate-300">{s.recent_event_count}</td>
-                </tr>
-              ))}
+              {watchlist.stocks.map((s) => {
+                const displayPx = s.live_price ?? s.close;
+                const displayChg = s.live_change_pct ?? s.ret_1d;
+                const displayAbn = s.live_abn_vol_ratio ?? s.abn_vol_ratio;
+                return (
+                  <tr
+                    key={s.ticker}
+                    onClick={() => {
+                      setFilterTicker(s.ticker);
+                      setTab("events");
+                    }}
+                    className="cursor-pointer hover:bg-slate-800/50 transition"
+                  >
+                    <td className="px-3 py-2.5 font-semibold text-white">
+                      {s.ticker}
+                      <div className="text-[11px] font-normal text-slate-400">{s.company_name}</div>
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-300">{s.sector}</td>
+                    <td className="px-3 py-2.5 text-right font-mono text-white">
+                      {fmtNum(displayPx, 2)}
+                      {s.live_price !== null && s.live_price !== undefined && (
+                        <div className="text-[10px] text-emerald-400">LIVE</div>
+                      )}
+                    </td>
+                    <td className={`px-3 py-2.5 text-right font-mono ${pctColor(displayChg)}`}>{fmtPct(displayChg)}</td>
+                    <td className={`px-3 py-2.5 text-right font-mono ${pctColor(s.mom_5d)}`}>{fmtPct(s.mom_5d)}</td>
+                    <td className={`px-3 py-2.5 text-right font-mono ${pctColor(s.mom_20d)}`}>{fmtPct(s.mom_20d)}</td>
+                    <td className={`px-3 py-2.5 text-right font-mono ${pctColor(s.rel_mom_20d)}`}>{fmtPct(s.rel_mom_20d)}</td>
+                    <td className="px-3 py-2.5 text-right font-mono text-slate-300">{fmtPct(s.vol_20d)}</td>
+                    <td className="px-3 py-2.5 text-right font-mono">
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          (displayAbn ?? 0) >= 1.5
+                            ? "bg-amber-500/20 text-amber-300 font-semibold"
+                            : "text-slate-300"
+                        }`}
+                      >
+                        {displayAbn !== null && displayAbn !== undefined ? `${displayAbn.toFixed(2)}x` : "—"}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono text-slate-300">{s.recent_event_count}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -397,7 +694,11 @@ export default function Dashboard() {
             </button>
           </div>
 
-          {events.length === 0 ? (
+          {loadingEvents && events.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
+              Loading extracted corporate events...
+            </div>
+          ) : events.length === 0 ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
               No extracted corporate events yet for the current filter. Run{" "}
               <code className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
@@ -465,6 +766,16 @@ export default function Dashboard() {
                   </div>
                 </div>
               ))}
+              {events.length < eventsTotal && eventsLimit < 500 && (
+                <div className="pt-2 text-center">
+                  <button
+                    onClick={() => setEventsLimit((prev) => Math.min(500, prev + 250))}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-medium text-slate-200 hover:border-emerald-500 hover:text-white"
+                  >
+                    Load More Events ({events.length} of {eventsTotal} shown)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -473,7 +784,11 @@ export default function Dashboard() {
       {/* TAB 3: EVENT STUDY & GROUNDED EXPLANATION */}
       {tab === "study" && (
         <div className="space-y-5">
-          {!study ? (
+          {loadingStudy ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-center text-sm text-slate-400">
+              Computing market-model CAR curve &amp; significance tests...
+            </div>
+          ) : !study ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-center text-sm text-slate-400">
               Select an event from the Event Feed or click{" "}
               <button onClick={runCohortStudy} className="text-emerald-400 underline">
@@ -520,13 +835,15 @@ export default function Dashboard() {
                     <p className="mt-1 text-[11px] text-slate-400">
                       Gemini receives strictly the pre-computed Python metrics JSON and cites exact numbers.
                     </p>
-                    {selectedEvent ? (
+                    {selectedEvent || selectedEventId ? (
                       <button
                         onClick={handleExplain}
                         disabled={loadingExplain}
                         className="mt-3 w-full rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                       >
-                        {loadingExplain ? "Generating Grounded Explanation..." : `Explain ${selectedEvent.ticker} Event`}
+                        {loadingExplain
+                          ? "Generating Grounded Explanation..."
+                          : `Explain ${selectedEvent?.ticker ?? study.cohort_label.split(" ")[0]} Event`}
                       </button>
                     ) : (
                       <div className="mt-3 rounded border border-slate-800 bg-slate-950/60 p-3 text-xs text-slate-400">
@@ -663,13 +980,26 @@ export default function Dashboard() {
         <div className="space-y-5">
           <form
             onSubmit={runBacktestSubmit}
-            className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs sm:grid-cols-6"
+            className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs sm:grid-cols-5"
           >
+            <div>
+              <label className="block text-[11px] text-emerald-300 mb-1">Catalyst Preset</label>
+              <select
+                value={catalystPreset}
+                onChange={(e) => setCatalystPreset(e.target.value as "m_and_a_earnings" | "m_and_a" | "all")}
+                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+              >
+                <option value="m_and_a_earnings">M&amp;A + Earnings</option>
+                <option value="m_and_a">M&amp;A Only</option>
+                <option value="all">All 5 Event Types</option>
+              </select>
+            </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">Min AbnVol (x)</label>
               <input
                 type="number"
                 step="0.1"
+                min="0.5"
                 value={minAbnVol}
                 onChange={(e) => setMinAbnVol(Number(e.target.value))}
                 className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
@@ -699,34 +1029,91 @@ export default function Dashboard() {
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Slippage (bps)</label>
+              <label className="block text-[11px] text-sky-300 mb-1">Max D0 Chase (%)</label>
               <input
                 type="number"
-                step="1"
-                min="0"
-                value={slippageBps}
-                onChange={(e) => setSlippageBps(Number(e.target.value))}
-                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+                step="0.5"
+                min="-5"
+                max="20"
+                value={btMaxD0Chase}
+                onChange={(e) => setBtMaxD0Chase(Number(e.target.value))}
+                className="w-full rounded border border-sky-500/40 bg-slate-950 px-2 py-1.5 text-white"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">OOS Split Ratio</label>
+              <label className="block text-[11px] text-rose-300 mb-1">Stop-Loss (%)</label>
               <input
                 type="number"
-                step="0.05"
-                min="0.3"
-                max="0.9"
-                value={oosSplit}
-                onChange={(e) => setOosSplit(Number(e.target.value))}
-                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+                step="0.5"
+                min="0"
+                max="30"
+                value={btStopLoss}
+                onChange={(e) => setBtStopLoss(Number(e.target.value))}
+                className="w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1.5 text-white"
               />
             </div>
+            <div>
+              <label className="block text-[11px] text-emerald-300 mb-1">Profit-Lock Arm (+%)</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                max="30"
+                value={btTrailAct}
+                onChange={(e) => setBtTrailAct(Number(e.target.value))}
+                className="w-full rounded border border-emerald-500/40 bg-slate-950 px-2 py-1.5 text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-amber-300 mb-1">Trailing Drop (-%)</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                max="20"
+                value={btTrailDrop}
+                onChange={(e) => setBtTrailDrop(Number(e.target.value))}
+                className="w-full rounded border border-amber-500/40 bg-slate-950 px-2 py-1.5 text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Slippage (bps) / OOS</label>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={slippageBps}
+                  onChange={(e) => setSlippageBps(Number(e.target.value))}
+                  className="w-1/2 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+                />
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0.3"
+                  max="0.9"
+                  value={oosSplit}
+                  onChange={(e) => setOosSplit(Number(e.target.value))}
+                  className="w-1/2 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+                />
+              </div>
+            </div>
             <div className="flex items-end">
-              <button type="submit" className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500">
-                Re-Run Backtest
+              <button
+                type="submit"
+                disabled={loadingBacktest}
+                className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {loadingBacktest ? "Running..." : "Re-Run Backtest"}
               </button>
             </div>
           </form>
+
+          {loadingBacktest && !backtest && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">
+              Running strategy backtest &amp; OOS split...
+            </div>
+          )}
 
           {backtest && (
             <>

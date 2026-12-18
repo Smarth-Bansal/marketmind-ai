@@ -19,6 +19,14 @@ from app.extraction.pipeline import run_extraction_pipeline
 def main() -> None:
     parser = argparse.ArgumentParser(description="Deduplicate raw news/filings and extract events via Gemini.")
     parser.add_argument("--limit", type=int, default=40, help="Max canonical uncached items to classify with Gemini.")
+    parser.add_argument("--batch-size", type=int, default=10, help="Number of headlines to classify per Gemini API call.")
+    parser.add_argument("--delay", type=float, default=4.0, help="Seconds to pause between Gemini calls (free-tier RPM pacing).")
+    parser.add_argument(
+        "--strategy",
+        choices=("recent", "spread"),
+        default="recent",
+        help="Sampling strategy for pending canonical items ('recent' or chronological 'spread' across months).",
+    )
     parser.add_argument("--dedup-only", action="store_true", help="Run deduplication and print cache stats without calling Gemini.")
     parser.add_argument("--save-demo-snapshot", action="store_true", help="Export extracted_events to data/demo_snapshot/extracted_events.json")
     args = parser.parse_args()
@@ -43,7 +51,15 @@ def main() -> None:
             sys.exit(2)
 
         client = GeminiResearchClient(settings=settings)
-        stats = run_extraction_pipeline(conn, classifier=client, settings=settings, limit=args.limit)
+        stats = run_extraction_pipeline(
+            conn,
+            classifier=client,
+            settings=settings,
+            limit=args.limit,
+            delay_sec=args.delay,
+            sample_strategy=args.strategy,
+            batch_size=args.batch_size,
+        )
         print("Extraction stats:", json.dumps(stats, indent=2))
 
         sample = conn.execute(
@@ -64,7 +80,15 @@ def main() -> None:
 
         if args.save_demo_snapshot:
             settings.demo_snapshot_path.mkdir(parents=True, exist_ok=True)
-            rows = conn.execute("SELECT * FROM extracted_events ORDER BY published_at_ist ASC").fetchall()
+            rows = conn.execute(
+                """
+                SELECT e.*, r.source_name, r.source_adapter, r.title, r.url, r.timestamp_precision
+                FROM extracted_events e
+                JOIN raw_items r ON r.id = e.raw_item_id
+                WHERE e.is_relevant_corporate_event = 1
+                ORDER BY e.published_at_ist DESC, e.id DESC
+                """
+            ).fetchall()
             out_path = settings.demo_snapshot_path / "extracted_events.json"
             out_path.write_text(json.dumps([dict(r) for r in rows], indent=2), encoding="utf-8")
             print(f"\nSaved {len(rows)} extracted events -> {out_path}")

@@ -53,6 +53,18 @@ class Settings(BaseSettings):
     # CORS / Frontend
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
+    # Live Poller & Backlog Processor Settings
+    enable_live_poller: bool = True
+    live_quote_poll_seconds: int = 15
+    live_news_poll_seconds: int = 180
+    enable_backlog_processor: bool = True
+    backlog_batch_size: int = 20
+    backlog_batch_delay_seconds: float = 2.0
+
+    # Optional Google Cloud Storage persistence (Cloud Run)
+    gcs_state_bucket: str = ""
+    gcs_state_prefix: str = "state"
+
     def resolve_path(self, path_str: str) -> Path:
         """Resolve a relative path against BACKEND_DIR."""
         p = Path(path_str)

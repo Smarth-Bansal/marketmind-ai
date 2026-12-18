@@ -5,10 +5,20 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.schemas import (
+    ClosedPositionResponse,
+    ClosePositionRequest,
+    CreatePositionRequest,
+    EvaluatedPositionResponse,
     EventsListResponse,
     ExplanationResponse,
+    LiveQuotesResponse,
+    LiveRefreshResponse,
+    LiveSignalsResponse,
     ModeUpdateRequest,
     RuntimeStatusResponse,
+    TraderDeskResponse,
+    TraderRiskConfigSchema,
+    TraderRiskConfigUpdateRequest,
     WatchlistResponse,
 )
 from app.api.service import MarketMindService
@@ -109,3 +119,83 @@ def explain_event_endpoint(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/live/quotes", response_model=LiveQuotesResponse)
+def live_quotes(
+    force: bool = Query(default=False),
+    svc: MarketMindService = Depends(get_service),
+) -> LiveQuotesResponse:
+    return svc.refresh_live_quotes(force=force)
+
+
+@router.post("/live/refresh", response_model=LiveRefreshResponse)
+def live_refresh(
+    max_extract: int = Query(default=20, ge=0, le=50),
+    include_google_news: bool = Query(default=True),
+    svc: MarketMindService = Depends(get_service),
+) -> LiveRefreshResponse:
+    return svc.refresh_live_feed(max_extract=max_extract, include_google_news=include_google_news)
+
+
+@router.get("/signals/live", response_model=LiveSignalsResponse)
+def live_signals(
+    limit: int = Query(default=30, ge=1, le=200),
+    signal_status: str | None = Query(default=None),
+    svc: MarketMindService = Depends(get_service),
+) -> LiveSignalsResponse:
+    return svc.get_live_signals(limit=limit, signal_filter=signal_status)
+
+
+@router.get("/trader/desk", response_model=TraderDeskResponse)
+def trader_desk(svc: MarketMindService = Depends(get_service)) -> TraderDeskResponse:
+    return svc.get_trader_desk()
+
+
+@router.put("/trader/risk-config", response_model=TraderRiskConfigSchema)
+def update_trader_risk_config(
+    payload: TraderRiskConfigUpdateRequest,
+    svc: MarketMindService = Depends(get_service),
+) -> TraderRiskConfigSchema:
+    return svc.update_risk_config(payload)
+
+
+@router.post("/trader/positions", response_model=EvaluatedPositionResponse)
+def open_trader_position(
+    payload: CreatePositionRequest,
+    svc: MarketMindService = Depends(get_service),
+) -> EvaluatedPositionResponse:
+    try:
+        return svc.open_position(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/trader/positions/{position_id}/close", response_model=ClosedPositionResponse)
+def close_trader_position(
+    position_id: int,
+    payload: ClosePositionRequest,
+    svc: MarketMindService = Depends(get_service),
+) -> ClosedPositionResponse:
+    try:
+        return svc.close_position(position_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/trader/positions/closed")
+def clear_closed_trader_positions(svc: MarketMindService = Depends(get_service)) -> dict[str, int]:
+    return svc.clear_closed_positions()
+
+
+@router.delete("/trader/positions/{position_id}")
+def delete_trader_position(
+    position_id: int,
+    svc: MarketMindService = Depends(get_service),
+) -> dict[str, object]:
+    try:
+        return svc.delete_position(position_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

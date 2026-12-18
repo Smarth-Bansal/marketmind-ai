@@ -169,10 +169,27 @@ def run_backtest(
     # Build fast lookups for Open, Close, Benchmark Close, and AbnVolRatio
     open_piv = prices_df.pivot_table(index="date", columns="ticker", values="open", aggfunc="last")
     close_piv = prices_df.pivot_table(index="date", columns="ticker", values="close", aggfunc="last")
+    open_map: dict[str, dict[str, float]] = {
+        str(col): {str(dt): float(val) for dt, val in open_piv[col].dropna().items()}
+        for col in open_piv.columns
+    }
+    close_map: dict[str, dict[str, float]] = {
+        str(col): {str(dt): float(val) for dt, val in close_piv[col].dropna().items()}
+        for col in close_piv.columns
+    }
     sig_lookup: dict[tuple[str, str], float] = {}
-    for _, r in signals_df.iterrows():
-        if pd.notna(r.get("abn_vol_ratio")):
-            sig_lookup[(str(r["ticker"]), str(r["date"]))] = float(r["abn_vol_ratio"])
+    ret1d_lookup: dict[tuple[str, str], float] = {}
+    if not signals_df.empty:
+        tickers_arr = signals_df["ticker"].to_numpy()
+        dates_arr = signals_df["date"].to_numpy()
+        abn_arr = signals_df["abn_vol_ratio"].to_numpy() if "abn_vol_ratio" in signals_df.columns else [None] * len(signals_df)
+        ret_arr = signals_df["ret_1d"].to_numpy() if "ret_1d" in signals_df.columns else [None] * len(signals_df)
+        for t_val, d_val, av_val, r1_val in zip(tickers_arr, dates_arr, abn_arr, ret_arr):
+            key = (str(t_val), str(d_val))
+            if pd.notna(av_val):
+                sig_lookup[key] = float(av_val)
+            if pd.notna(r1_val):
+                ret1d_lookup[key] = float(r1_val)
 
     # Determine simulation calendar window
     ev_list = [e for e in events if e.event_trading_date is not None]
@@ -198,6 +215,10 @@ def run_backtest(
         abn_vol = sig_lookup.get((ev.ticker, d0))
         if abn_vol is None or abn_vol < cfg.min_abn_vol_ratio:
             continue
+        if cfg.max_d0_return is not None:
+            d0_ret = ret1d_lookup.get((ev.ticker, d0))
+            if d0_ret is not None and d0_ret > cfg.max_d0_return:
+                continue
 
         entry_date = calendar.shift_trading_days(d0, 1)
         exit_date = calendar.shift_trading_days(d0, cfg.holding_days)
@@ -224,6 +245,7 @@ def run_backtest(
     equity_rows: list[dict] = []
 
     bench_series = close_piv[benchmark_ticker].reindex(sim_dates).ffill()
+    bench_map: dict[str, float] = {str(dt): float(val) for dt, val in bench_series.items()}
     bench_start = float(bench_series.iloc[0])
     peak_equity = cash
 
@@ -235,12 +257,9 @@ def run_backtest(
                 continue
             if any(p["ticker"] == ev.ticker for p in open_positions):
                 continue
-            if ev.ticker not in open_piv.columns or today not in open_piv.index:
+            entry_px = open_map.get(ev.ticker, {}).get(today)
+            if entry_px is None or entry_px <= 0:
                 continue
-            entry_px = open_piv.loc[today, ev.ticker]
-            if pd.isna(entry_px) or float(entry_px) <= 0:
-                continue
-            entry_px = float(entry_px)
 
             # Current portfolio MTM equity at previous close / cash determines slot size
             mtm_open_val = sum(p["shares"] * p["last_close"] for p in open_positions)
@@ -272,21 +291,35 @@ def run_backtest(
                     "buy_cost": buy_cost,
                     "abn_vol": sig["abn_vol"],
                     "last_close": entry_px,
+                    "peak_close": entry_px,
                 }
             )
 
-        # 2. Exit positions scheduled to close today at Close[today]
+        # 2. Exit positions scheduled to close today (or stopped out by hard stop / trailing profit-lock)
         remaining: list[dict] = []
         for pos in open_positions:
             ticker = pos["event"].ticker
-            cur_close = (
-                float(close_piv.loc[today, ticker])
-                if ticker in close_piv.columns and today in close_piv.index and pd.notna(close_piv.loc[today, ticker])
-                else pos["last_close"]
-            )
+            cur_close_val = close_map.get(ticker, {}).get(today)
+            cur_close = cur_close_val if cur_close_val is not None else pos["last_close"]
             pos["last_close"] = cur_close
+            pos["peak_close"] = max(float(pos["peak_close"]), cur_close)
 
-            if today >= pos["exit_date"]:
+            hit_stop_loss = (
+                cfg.stop_loss_pct is not None
+                and cur_close <= pos["entry_px"] * (1.0 - cfg.stop_loss_pct / 100.0)
+            )
+            peak_gain_pct = ((pos["peak_close"] / pos["entry_px"]) - 1.0) * 100.0 if pos["entry_px"] > 0 else 0.0
+            trail_armed = (
+                cfg.trailing_activation_pct is not None
+                and cfg.trailing_drop_pct is not None
+                and peak_gain_pct >= cfg.trailing_activation_pct
+            )
+            hit_trailing = (
+                trail_armed
+                and cur_close <= pos["peak_close"] * (1.0 - cfg.trailing_drop_pct / 100.0)
+            )
+
+            if today >= pos["exit_date"] or hit_stop_loss or hit_trailing:
                 sell_notional = pos["shares"] * cur_close
                 sell_cost = calculate_sell_cost_inr(sell_notional, cfg.costs)
                 cash += sell_notional - sell_cost
@@ -327,7 +360,7 @@ def run_backtest(
         strat_eq = cash + open_mtm
         peak_equity = max(peak_equity, strat_eq)
         drawdown = (strat_eq / peak_equity) - 1.0 if peak_equity > 0 else 0.0
-        bench_eq = cfg.initial_capital * (float(bench_series.loc[today]) / bench_start)
+        bench_eq = cfg.initial_capital * (bench_map[today] / bench_start)
         split_label = "out_of_sample" if today >= split_date else "in_sample"
         equity_rows.append(
             {

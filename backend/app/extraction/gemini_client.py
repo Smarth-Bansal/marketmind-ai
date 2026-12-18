@@ -10,7 +10,12 @@ from google import genai
 from google.genai import types
 
 from app.config import Settings, get_settings
-from app.schemas.events import ExtractedEventLLM, ExtractionInput, GroundedExplanationLLM
+from app.schemas.events import (
+    BatchExtractedEventsLLM,
+    ExtractedEventLLM,
+    ExtractionInput,
+    GroundedExplanationLLM,
+)
 from app.watchlist import WATCHLIST_BY_TICKER, match_watchlist_ticker
 
 EXTRACTION_SYSTEM_INSTRUCTION = (
@@ -43,6 +48,27 @@ def build_extraction_prompt(item: ExtractionInput) -> str:
     return (
         "Classify this Indian equity news/filing item into the required JSON schema.\n"
         f"Input:\n{json.dumps(safe_payload, ensure_ascii=False)}"
+    )
+
+
+def build_batch_extraction_prompt(items: list[ExtractionInput]) -> str:
+    """Construct text-only batch prompt for Gemini. Strictly excludes any price or volume data."""
+    safe_items = [
+        {
+            "raw_item_id": item.raw_item_id,
+            "ticker_hint": item.ticker_hint or "UNKNOWN",
+            "company_hint": item.company_hint or "UNKNOWN",
+            "source_name": item.source_name,
+            "published_at_ist": item.published_at_ist,
+            "headline": item.title,
+            "summary": item.summary[:400],
+        }
+        for item in items
+    ]
+    return (
+        "Classify each Indian equity news/filing item below into the required JSON schema. "
+        "Preserve the exact raw_item_id for every input item.\n"
+        f"Inputs:\n{json.dumps(safe_items, ensure_ascii=False)}"
     )
 
 
@@ -98,6 +124,48 @@ class GeminiResearchClient:
                 last_err = exc
                 time.sleep(min(2.0 ** attempt, 6.0))
         raise RuntimeError(f"Gemini classification failed after {max_retries} attempts: {last_err}")
+
+    def classify_events_batch(
+        self,
+        items: list[ExtractionInput],
+        max_retries: int = 3,
+    ) -> dict[int, ExtractedEventLLM]:
+        """Classify multiple news/filing items in a single Gemini structured JSON call."""
+        if not items:
+            return {}
+        client = self._get_client()
+        prompt = build_batch_extraction_prompt(items)
+        by_id = {item.raw_item_id: item for item in items}
+        last_err: Exception | None = None
+        for attempt in range(max_retries):
+            try:
+                response = client.models.generate_content(
+                    model=self.settings.gemini_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=EXTRACTION_SYSTEM_INSTRUCTION,
+                        response_mime_type="application/json",
+                        response_schema=BatchExtractedEventsLLM,
+                        temperature=0.1,
+                    ),
+                )
+                if getattr(response, "parsed", None) is not None and isinstance(response.parsed, BatchExtractedEventsLLM):
+                    batch = response.parsed
+                else:
+                    batch = BatchExtractedEventsLLM.model_validate_json(response.text)
+
+                results: dict[int, ExtractedEventLLM] = {}
+                for entry in batch.items:
+                    orig = by_id.get(entry.raw_item_id)
+                    if orig is None:
+                        continue
+                    ev = ExtractedEventLLM(**entry.model_dump(exclude={"raw_item_id"}))
+                    results[entry.raw_item_id] = self._normalize_ticker(ev, orig)
+                return results
+            except Exception as exc:
+                last_err = exc
+                time.sleep(min(2.0 ** attempt, 6.0))
+        raise RuntimeError(f"Gemini batch classification failed after {max_retries} attempts: {last_err}")
 
     @staticmethod
     def _normalize_ticker(result: ExtractedEventLLM, item: ExtractionInput) -> ExtractedEventLLM:

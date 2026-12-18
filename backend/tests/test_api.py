@@ -16,6 +16,7 @@ from app.db import get_connection, init_db, save_prices_parquet, upsert_raw_item
 from app.main import create_app
 from app.schemas.data import PriceBarSchema, RawNewsItemSchema
 from app.schemas.events import GroundedExplanationLLM
+from app.storage_gcs import backup_state_to_gcs, restore_state_from_gcs
 
 
 class StubExplainer:
@@ -105,6 +106,11 @@ def test_api_endpoints_end_to_end(tmp_path: Path) -> None:
     st = client.get("/api/status")
     assert st.status_code == 200
     assert st.json()["counts"]["extracted_events"] == 1
+    assert st.json()["state_storage"] == "local"
+
+    empty_cfg = Settings(gcs_state_bucket="")
+    assert restore_state_from_gcs(empty_cfg) == {"db_restored": False, "parquet_restored": False}
+    assert backup_state_to_gcs(empty_cfg) == {"db_backed_up": False, "parquet_backed_up": False}
 
     wl = client.get("/api/watchlist")
     assert wl.status_code == 200
@@ -129,9 +135,116 @@ def test_api_endpoints_end_to_end(tmp_path: Path) -> None:
     assert exp.status_code == 200
     assert "RELIANCE" in exp.json()["explanation"]["headline_summary"]
 
+    sig = client.get("/api/signals/live")
+    assert sig.status_code == 200
+    sig_data = sig.json()
+    assert len(sig_data["signals"]) == 1
+    assert sig_data["signals"][0]["signal_status"] == "QUALIFIES_LONG_HYPOTHESIS"
+
+    # Demo mode live quotes check (does not require outbound network)
+    client.post("/api/mode", json={"mode": "demo"})
+    lq = client.get("/api/live/quotes")
+    assert lq.status_code == 200
+    assert lq.json()["mode"] == "demo"
+
+    # Trader desk + risk config + open/close/delete position lifecycle
+    client.post("/api/mode", json={"mode": "live"})
+    rc = client.put(
+        "/api/trader/risk-config",
+        json={
+            "capital_inr": 200000.0,
+            "max_loss_pct": 3.0,
+            "trailing_activation_pct": 2.0,
+            "trailing_drop_pct": 1.5,
+            "max_position_pct": 20.0,
+            "max_holding_days": 10,
+            "exit_on_negative_news": True,
+            "apply_to_open": True,
+        },
+    )
+    assert rc.status_code == 200
+    assert rc.json()["capital_inr"] == 200000.0
+
+    opened = client.post(
+        "/api/trader/positions",
+        json={"ticker": "RELIANCE", "quantity": 10, "entry_price": 1000.0},
+    )
+    assert opened.status_code == 200
+    pos_id = opened.json()["id"]
+
+    desk = client.get("/api/trader/desk")
+    assert desk.status_code == 200
+    assert len(desk.json()["open_positions"]) == 1
+    assert len(desk.json()["trade_ideas"]) >= 1
+
+    closed = client.post(
+        f"/api/trader/positions/{pos_id}/close",
+        json={"exit_price": 1050.0, "exit_reason": "TEST_PROFIT"},
+    )
+    assert closed.status_code == 200
+    assert closed.json()["realized_net_pnl_inr"] > 0
+
+    deleted = client.delete(f"/api/trader/positions/{pos_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+
+    # Verify DELETE /api/trader/positions/closed clears only closed positions and preserves open ones
+    p_open = client.post("/api/trader/positions", json={"ticker": "RELIANCE", "quantity": 5, "entry_price": 1000.0}).json()
+    p_close = client.post("/api/trader/positions", json={"ticker": "RELIANCE", "quantity": 5, "entry_price": 1000.0}).json()
+    client.post(f"/api/trader/positions/{p_close['id']}/close", json={"exit_price": 1020.0, "exit_reason": "TEST"})
+    cleared = client.delete("/api/trader/positions/closed")
+    assert cleared.status_code == 200
+    assert cleared.json()["cleared"] == 1
+    desk_after = client.get("/api/trader/desk").json()
+    assert len(desk_after["open_positions"]) == 1
+    assert len(desk_after["closed_positions"]) == 0
+    client.delete(f"/api/trader/positions/{p_open['id']}")
+
 
 def test_explain_returns_503_when_gemini_key_missing(tmp_path: Path) -> None:
     client = _seed_test_env(tmp_path, with_explainer=False)
     ev_id = client.get("/api/events").json()["events"][0]["id"]
     resp = client.post(f"/api/explain/{ev_id}")
     assert resp.status_code == 503
+
+
+def test_live_quotes_refresh_respects_14s_ttl(tmp_path: Path, monkeypatch) -> None:
+    client = _seed_test_env(tmp_path, with_explainer=True)
+    calls = {"count": 0}
+
+    def fake_fetch(self, symbols):
+        calls["count"] += 1
+        return {
+            "RELIANCE": {
+                "ticker": "RELIANCE",
+                "live_price": 1350.0 + calls["count"],
+                "prev_close": 1340.0,
+                "live_change_pct": 0.008,
+                "live_volume": 1200000,
+                "day_high": 1360.0,
+                "quote_date": "2026-12-18",
+                "fetched_at_ist": "2026-12-18T15:00:00+05:30",
+            }
+        }
+
+    from app.adapters.yahoo_prices import YFinanceAdapter
+    from app.api.routes import get_service
+
+    monkeypatch.setattr(YFinanceAdapter, "fetch_live_quotes", fake_fetch)
+
+    r1 = client.get("/api/live/quotes?force=false")
+    assert r1.status_code == 200
+    assert calls["count"] == 1
+    assert r1.json()["quotes"]["RELIANCE"]["live_price"] == 1351.0
+
+    # Immediate repeat within 14s should return cached quote without refetching
+    r2 = client.get("/api/live/quotes?force=false")
+    assert r2.status_code == 200
+    assert calls["count"] == 1
+
+    # Simulate 14+ seconds elapsed -> should refetch on force=false
+    get_service()._live_quotes_monotonic -= 15.0
+    r3 = client.get("/api/live/quotes?force=false")
+    assert r3.status_code == 200
+    assert calls["count"] == 2
+    assert r3.json()["quotes"]["RELIANCE"]["live_price"] == 1352.0

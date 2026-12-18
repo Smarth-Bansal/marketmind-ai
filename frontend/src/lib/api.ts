@@ -20,8 +20,15 @@ export interface RuntimeStatus {
     raw_items: number;
     canonical_items: number;
     extracted_events: number;
+    processed_canonical_items?: number;
+    pending_canonical_items?: number;
   };
   latest_price_date: string | null;
+  news_search_active?: boolean;
+  backlog_processor_active?: boolean;
+  last_news_search_at_ist?: string | null;
+  last_backlog_batch_at_ist?: string | null;
+  last_backlog_error?: string | null;
   data_sources: DataSourceLimitInfo[];
   disclosures: string[];
 }
@@ -41,10 +48,18 @@ export interface WatchlistStock {
   abn_vol_ratio: number | null;
   abn_vol_zscore: number | null;
   recent_event_count: number;
+  live_price?: number | null;
+  live_change_pct?: number | null;
+  live_volume?: number | null;
+  live_abn_vol_ratio?: number | null;
+  live_quote_as_of_ist?: string | null;
 }
 
 export interface WatchlistResponse {
   mode: RuntimeMode;
+  market_session?: string;
+  is_market_open?: boolean;
+  live_quotes_updated_at_ist?: string | null;
   benchmark: {
     ticker: string;
     latest_date: string | null;
@@ -52,8 +67,220 @@ export interface WatchlistResponse {
     ret_1d: number | null;
     mom_20d: number | null;
     vol_20d: number | null;
+    live_price?: number | null;
+    live_change_pct?: number | null;
   };
   stocks: WatchlistStock[];
+}
+
+export interface LiveQuotesResponse {
+  mode: RuntimeMode;
+  market_session: string;
+  is_market_open: boolean;
+  updated_at_ist: string | null;
+  feed_note: string;
+  quotes: Record<
+    string,
+    {
+      ticker: string;
+      live_price: number;
+      prev_close: number | null;
+      live_change_pct: number | null;
+      live_volume: number;
+      quote_date: string;
+      fetched_at_ist: string;
+    }
+  >;
+}
+
+export interface LiveRefreshResponse {
+  status: "ok" | "skipped_demo" | "error";
+  mode: RuntimeMode;
+  refreshed_at_ist: string;
+  quotes_updated: number;
+  new_price_bars: number;
+  new_raw_items: number;
+  new_events_extracted: number;
+  new_relevant_events: number;
+  total_extracted_events: number;
+  latest_price_date: string | null;
+  message: string;
+}
+
+export interface LiveSignalGuidanceItem {
+  event_id: number;
+  ticker: string;
+  company: string;
+  event_type: string;
+  direction: string;
+  confidence: number;
+  title: string;
+  key_catalyst: string;
+  source_name: string;
+  source_link: string;
+  published_at_ist: string;
+  event_trading_date: string | null;
+  alignment_rule: string | null;
+  signal_status:
+    | "QUALIFIES_LONG_HYPOTHESIS"
+    | "WATCH_VOLUME_UNCONFIRMED"
+    | "NEGATIVE_CATALYST_CAUTION"
+    | "NEUTRAL_OR_LOW_CONFIDENCE";
+  live_price: number | null;
+  live_change_pct: number | null;
+  ret_1d_d0: number | null;
+  abn_vol_ratio_d0: number | null;
+  live_abn_vol_ratio: number | null;
+  effective_abn_vol_ratio: number | null;
+  vol_20d: number | null;
+  mom_20d: number | null;
+  cohort_n: number;
+  cohort_mean_car_0_1: number | null;
+  cohort_mean_car_0_5: number | null;
+  cohort_win_rate_0_5: number | null;
+  cohort_p_value_0_5: number | null;
+  cohort_status: "ok" | "insufficient_sample";
+  rationale: string;
+  risk_flags: string[];
+}
+
+export interface LiveSignalsResponse {
+  mode: RuntimeMode;
+  market_session: string;
+  is_market_open: boolean;
+  generated_at_ist: string;
+  summary_counts: Record<string, number>;
+  signals: LiveSignalGuidanceItem[];
+  disclaimer: string;
+}
+
+export interface TraderRiskConfig {
+  capital_inr: number;
+  max_loss_pct: number;
+  trailing_activation_pct: number;
+  trailing_drop_pct: number;
+  max_position_pct: number;
+  max_holding_days: number;
+  exit_on_negative_news: boolean;
+  news_lookback_days: number;
+  updated_at: string | null;
+}
+
+export interface EvaluatedPosition {
+  id: number;
+  ticker: string;
+  company: string;
+  quantity: number;
+  entry_price: number;
+  entry_time_ist: string;
+  current_price: number;
+  peak_price: number;
+  peak_time_ist: string;
+  peak_updated: boolean;
+  max_loss_pct: number;
+  trailing_activation_pct: number;
+  trailing_drop_pct: number;
+  max_holding_days: number;
+  exit_on_negative_news: boolean;
+  stop_loss_price: number;
+  trailing_activation_price: number;
+  trailing_armed: boolean;
+  trailing_stop_price: number | null;
+  distance_to_stop_loss_pct: number;
+  distance_to_trailing_stop_pct: number | null;
+  peak_gain_pct: number;
+  drop_from_peak_pct: number;
+  gross_pnl_inr: number;
+  net_pnl_inr: number;
+  gross_return_pct: number;
+  net_return_pct: number;
+  buy_cost_inr: number;
+  est_sell_cost_inr: number;
+  days_held: number;
+  action: string;
+  severity: string;
+  headline_advice: string;
+  reason: string;
+  negative_news_headline: string | null;
+  event_id: number | null;
+  notes: string;
+}
+
+export interface ClosedPosition {
+  id: number;
+  ticker: string;
+  company: string;
+  quantity: number;
+  entry_price: number;
+  entry_time_ist: string;
+  peak_price: number;
+  exit_price: number;
+  exit_time_ist: string;
+  exit_reason: string;
+  realized_net_pnl_inr: number;
+  realized_net_return: number;
+}
+
+export interface TradeIdea {
+  ticker: string;
+  company_name: string;
+  sector: string;
+  setup_status: "BUY_SETUP" | "WATCH_SETUP" | "AVOID_NEGATIVE_NEWS" | "NEUTRAL";
+  score: number;
+  already_held: boolean;
+  live_price: number;
+  day_change_pct: number | null;
+  abn_vol_ratio: number | null;
+  mom_20d: number | null;
+  rel_mom_20d: number | null;
+  vol_20d: number | null;
+  suggested_qty: number;
+  stop_loss_price: number;
+  trailing_activation_price: number;
+  trailing_drop_pct: number;
+  max_risk_inr: number;
+  entry_timing: string;
+  why: string;
+  latest_event_id: number | null;
+  latest_event_headline: string | null;
+  latest_event_direction: string | null;
+}
+
+export interface TraderDeskResponse {
+  mode: RuntimeMode;
+  market_session: string;
+  is_market_open: boolean;
+  quotes_updated_at_ist: string | null;
+  risk_config: TraderRiskConfig;
+  portfolio_summary: {
+    capital_inr: number;
+    open_count: number;
+    closed_count: number;
+    urgent_sell_count: number;
+    profit_lock_armed_count: number;
+    invested_inr: number;
+    current_value_inr: number;
+    unrealized_net_pnl_inr: number;
+    realized_net_pnl_inr: number;
+    buy_setups_count: number;
+  };
+  open_positions: EvaluatedPosition[];
+  closed_positions: ClosedPosition[];
+  trade_ideas: TradeIdea[];
+  disclaimer: string;
+}
+
+export interface CreatePositionPayload {
+  ticker: string;
+  quantity: number;
+  entry_price?: number;
+  max_loss_pct?: number;
+  trailing_activation_pct?: number;
+  trailing_drop_pct?: number;
+  max_holding_days?: number;
+  exit_on_negative_news?: boolean;
+  event_id?: number | null;
+  notes?: string;
 }
 
 export interface EventFeedItem {
@@ -145,6 +372,10 @@ export interface BacktestParams {
   oos_split_ratio: number;
   risk_free_rate_annual: number;
   allowed_event_types: string[];
+  stop_loss_pct?: number | null;
+  trailing_activation_pct?: number | null;
+  trailing_drop_pct?: number | null;
+  max_d0_return?: number | null;
   costs: {
     stt_rate: number;
     stamp_duty_buy_rate: number;
@@ -230,24 +461,38 @@ export interface ExplanationResponse {
   disclaimer: string;
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const errBody = await res.json();
-      if (errBody?.detail) msg = String(errBody.detail);
-    } catch {
-      // ignore non-json error body
+  const method = (init?.method || "GET").toUpperCase();
+  const maxAttempts = method === "GET" ? 2 : 1;
+  let res: Response | null = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+      cache: "no-store",
+    });
+    if ((res.status === 429 || res.status === 503) && attempt + 1 < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      continue;
+    }
+    break;
+  }
+
+  if (!res || !res.ok) {
+    let msg = `HTTP ${res?.status ?? "unknown"}`;
+    if (res) {
+      try {
+        const errBody = await res.json();
+        if (errBody?.detail) msg = String(errBody.detail);
+      } catch {
+        // ignore non-json error body
+      }
     }
     throw new Error(msg);
   }
@@ -293,5 +538,42 @@ export const api = {
   explainEvent: (eventId: number) =>
     apiFetch<ExplanationResponse>(`/api/explain/${eventId}`, {
       method: "POST",
+    }),
+  getLiveQuotes: (force = false) => apiFetch<LiveQuotesResponse>(`/api/live/quotes?force=${force ? "true" : "false"}`),
+  refreshLiveFeed: (maxExtract = 20, includeGoogleNews = true) =>
+    apiFetch<LiveRefreshResponse>(
+      `/api/live/refresh?max_extract=${maxExtract}&include_google_news=${includeGoogleNews ? "true" : "false"}`,
+      {
+        method: "POST",
+      },
+    ),
+  getLiveSignals: (limit = 50, signalStatus?: string) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (signalStatus) qs.set("signal_status", signalStatus);
+    return apiFetch<LiveSignalsResponse>(`/api/signals/live?${qs.toString()}`);
+  },
+  getTraderDesk: () => apiFetch<TraderDeskResponse>("/api/trader/desk"),
+  updateRiskConfig: (body: Omit<TraderRiskConfig, "updated_at"> & { apply_to_open: boolean }) =>
+    apiFetch<TraderRiskConfig>("/api/trader/risk-config", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  openPosition: (body: CreatePositionPayload) =>
+    apiFetch<EvaluatedPosition>("/api/trader/positions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  closePosition: (positionId: number, body: { exit_price?: number; exit_reason?: string }) =>
+    apiFetch<ClosedPosition>(`/api/trader/positions/${positionId}/close`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deletePosition: (positionId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/trader/positions/${positionId}`, {
+      method: "DELETE",
+    }),
+  clearClosedPositions: () =>
+    apiFetch<{ cleared: number }>("/api/trader/positions/closed", {
+      method: "DELETE",
     }),
 };

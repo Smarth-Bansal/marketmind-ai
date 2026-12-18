@@ -19,6 +19,13 @@ backend/data/cache/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/next-env.d.ts
+
+# Generated Demo Media (keep scripts, ignore heavy rendered video/audio)
+demo/*.mp4
+demo/*.webm
+demo/*.wav
+demo/*.aiff
 
 # OS
 .DS_Store
