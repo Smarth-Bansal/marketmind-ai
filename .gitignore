@@ -15,7 +15,9 @@ venv/
 backend/data/cache/
 .toolchain/
 
-# Node / Next.js
+# Node / Next.js / Vercel
+.vercel/
+**/.*vercel/
 frontend/node_modules/
 frontend/.next/
 frontend/out/

@@ -1,3 +1,23 @@
+[project]
+name = "marketmind-api"
+version = "0.1.0"
+description = "Event-driven quantitative research agent for Indian NSE large-cap equities."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.117.1",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pandas>=2.2.0",
+    "numpy>=2.1.0",
+    "scipy>=1.14.0",
+    "pyarrow>=18.0.0",
+    "yfinance>=0.2.50",
+    "httpx>=0.28.0",
+    "google-genai>=1.0.0",
+    "python-dotenv>=1.0.1",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

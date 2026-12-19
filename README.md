@@ -1,8 +1,9 @@
 # MarketMind AI
 
+**Live Public App (Vercel Free):** https://marketmind-ai-beta.vercel.app  
+**Live Public API (Vercel Free):** https://marketmind-api-six.vercel.app  
 **Live Cloud Run App:** https://marketmind-web-ylt326l4rq-el.a.run.app  
-**Vercel Mirror:** https://marketmind-ai.vercel.app  
-**Demo Video (YouTube):** https://www.youtube.com/watch?v=5NSyFabwfYM  
+**Demo Video (YouTube):** https://www.youtube.com/watch?v=l5brxi85KVQ  
 **GitHub Repository:** https://github.com/Smarth-Bansal/marketmind-ai
 
 An event-driven quantitative research agent and live risk co-pilot for Indian equities (20 NSE NIFTY 50 large caps + Nifty 50 benchmark). It turns corporate announcements and financial news headlines into testable trading hypotheses backed by deterministic Python calculations.
@@ -23,7 +24,7 @@ An event-driven quantitative research agent and live risk co-pilot for Indian eq
   - `backtest.py`: Long-only strategy triggered by qualifying positive events with abnormal volume on $D_0$, entered strictly at `Open[D0 + 1]`, with no-chase (`max_d0_return`), hard stop-loss, trailing profit-lock exits, benchmarked against Nifty 50 with a chronological In-Sample / Out-of-Sample split.
   - `risk_manager.py`: Live Trade Desk advisor (`BUY_SETUP` / `WATCH_SETUP` / `AVOID_NEGATIVE_NEWS`), configurable hard max-loss stop-loss, peak-reached trailing profit-lock (`trailing_activation_pct` + `trailing_drop_pct`), severe breaking-news exit filter, and 15-second intraday/session quote tracking.
 - **Frontend (`frontend/`)**: Next.js 15 App Router (TypeScript + Tailwind CSS + runtime `/api/[...path]` proxy) featuring **Live Trade Desk** (with What-If simulator, Refresh P&L, Reset P&L, and 15s auto-poll), Watchlist, Event Feed, Event-Study CAR Curve & Cohort Table, Strategy Backtest & OOS Split, Risk Profile & Disclosures, and Grounded Gemini Explanation.
-- **Documentation & Live Deployment:** Deployed on Google Cloud Run (**https://marketmind-web-ylt326l4rq-el.a.run.app**). See [KAGGLE_WRITEUP.md](KAGGLE_WRITEUP.md) for the full technical report.
+- **Documentation & Live Deployment:** Live on Vercel Free Hobby (**https://marketmind-ai-beta.vercel.app**, API: **https://marketmind-api-six.vercel.app**) and Google Cloud Run (**https://marketmind-web-ylt326l4rq-el.a.run.app**). See [KAGGLE_WRITEUP.md](KAGGLE_WRITEUP.md) for the full technical report.
 - **Demo Mode (`backend/data/demo_snapshot/`)**: Replays cached **real** prices, filings, and headlines cleanly labelled `DEMO MODE` when live feeds fail or `MARKETMIND_MODE=demo`.
 
 ---
@@ -108,19 +109,29 @@ Open `http://localhost:3000`.
 
 ---
 
-## 100% Free-Tier Deployment (No Google Cloud: Render + Vercel)
+## 100% Free-Tier Deployment (No Google Cloud, No Credit Card)
 
-No credit card or Google Cloud project is required:
+### Option A — Full-Stack on Vercel Hobby (Recommended, Live Now)
+
+Deploys **both** the FastAPI Python backend (Vercel Fluid Compute, Mumbai `bom1`, `2 GB` RAM, `300s` max duration, `/tmp` auto-seeded from `demo_snapshot/`) and the Next.js 15 frontend directly from the CLI with zero credit card:
+
+- **Live Web App:** https://marketmind-ai-beta.vercel.app
+- **Live FastAPI Backend:** https://marketmind-api-six.vercel.app (`/api/health`, `/docs`)
+
+```bash
+source ./env.sh
+# Deploys backend (marketmind-api) + frontend (marketmind-ai) and wires BACKEND_INTERNAL_URL
+backend/.venv/bin/python scripts/deploy_vercel.py all
+```
+
+### Option B — Render Free Tier + Vercel Hobby (`render.yaml`)
 
 1. **Deploy FastAPI Backend on Render Free Tier (`render.yaml`):**
    - Go to [Render](https://dashboard.render.com/) -> **New +** -> **Blueprint** and connect your GitHub repository.
    - Render automatically detects [`render.yaml`](render.yaml) (`free` plan, `singapore` region, Docker runtime).
-   - Enter your `GEMINI_API_KEY` when prompted and deploy. Render auto-seeds SQLite and `prices.parquet` on startup from `backend/data/demo_snapshot/` (`13,271` OHLCV bars + real extracted events) with no external storage bucket needed.
-   - Copy your Render URL (e.g., `https://marketmind-api.onrender.com`). *(Note: Render Free Tier spins down after 15 minutes idle and wakes in ~30–45 seconds on the next request.)*
+   - Enter your `GEMINI_API_KEY` when prompted and deploy. Render auto-seeds SQLite and `prices.parquet` on startup from `backend/data/demo_snapshot/`.
 2. **Deploy Next.js 15 Frontend on Vercel Hobby:**
-   - Go to [Vercel](https://vercel.com/new), import your GitHub repository, set **Root Directory** to `frontend`.
-   - Add environment variable: `BACKEND_INTERNAL_URL=https://<your-render-app>.onrender.com`.
-   - Deploy cleanly on the free Hobby plan (`frontend/vercel.json` gives the `/api/[...path]` proxy a `60s` timeout to handle Render cold-start wake-ups).
+   - Go to [Vercel](https://vercel.com/new), import your GitHub repository, set **Root Directory** to `frontend`, and set `BACKEND_INTERNAL_URL=https://<your-render-app>.onrender.com`.
 
 ---
 

@@ -1,7 +1,7 @@
 # MarketMind AI: Event-Driven Quantitative Research & Live Risk Co-Pilot for Indian Equities
 
-- **Live Project Link (Cloud Run):** https://marketmind-web-ylt326l4rq-el.a.run.app *(Mirror: https://marketmind-ai.vercel.app)*
-- **Public Demo Video (YouTube):** https://www.youtube.com/watch?v=5NSyFabwfYM
+- **Live Project Link:** https://marketmind-ai-beta.vercel.app *(Cloud Run: https://marketmind-web-ylt326l4rq-el.a.run.app)*
+- **Public Demo Video (YouTube):** https://www.youtube.com/watch?v=l5brxi85KVQ
 - **Public GitHub Repo:** https://github.com/Smarth-Bansal/marketmind-ai
 - **Focus Theme & Stack:** Finance & AI for India | Google AI Studio (`google-genai` SDK, `gemini-3.8-flash`), Python 3.14, FastAPI, Pandas/NumPy/SciPy, SQLite WAL + Parquet, GCS, Next.js 15, Cloud Run (`asia-south1`)
 

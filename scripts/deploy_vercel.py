@@ -117,6 +117,7 @@ def deploy_backend(project_name: str = "marketmind-api") -> str:
         print(proc.stderr, file=sys.stderr, flush=True)
         raise RuntimeError("Could not find deployment URL in Vercel output")
     raw_url = lines[-1]
+    _run(_vc_cmd("project", "protection", "disable", project_name, "--vercel-authentication"), cwd=BACKEND_DIR, capture=True)
     prod_url = _public_alias_for(raw_url, BACKEND_DIR)
     print(f"Backend deployment URL: {raw_url}", flush=True)
     print(f"Backend public alias:   {prod_url}", flush=True)
@@ -136,6 +137,7 @@ def deploy_frontend(backend_url: str, project_name: str = "marketmind-ai") -> st
         print(proc.stderr, file=sys.stderr, flush=True)
         raise RuntimeError("Could not find frontend deployment URL in Vercel output")
     raw_url = lines[-1]
+    _run(_vc_cmd("project", "protection", "disable", project_name, "--vercel-authentication"), cwd=FRONTEND_DIR, capture=True)
     prod_url = _public_alias_for(raw_url, FRONTEND_DIR)
     print(f"Frontend deployment URL: {raw_url}", flush=True)
     print(f"Frontend public alias:   {prod_url}", flush=True)

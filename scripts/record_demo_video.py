@@ -1,13 +1,22 @@
-"""Record a narrated 720p HD walkthrough video of the deployed MarketMind AI app.
+"""Record a tightly audio-synced, loud, interactive 720p HD live demo of MarketMind AI.
 
-Uses:
-- macOS `say` + `afconvert` to synthesize clean per-scene WAV voiceover segments
-- Playwright + installed Brave Browser to record 1280x720 WebM video of the live Cloud Run UI
-- `imageio-ffmpeg` to mux video + narration into `demo/marketmind_demo.mp4`
+Key upgrades:
+- Studio neural narration via Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts` on `v1beta`),
+  with automatic fallback to macOS `say` if needed.
+- Pre-loads the live Cloud Run dashboard BEFORE starting the video timeline (`ffmpeg -ss` trim),
+  eliminating initial blank/loading frames completely.
+- Injects a visible glowing cursor + click ripple so viewers can follow every live interaction,
+  even during weekend NSE market close (refreshing live cache, saving risk rules, filtering Buy Setups,
+  opening a paper position, animating the What-If exit simulator across +5% profit-lock arming,
+  pullback profit-lock trigger, and -4.2% max-loss stop, inspecting Watchlist, filtering M&A events,
+  rendering a live Grounded Gemini Event Explanation, and running the Indian-cost OOS Backtest).
+- Sample-accurate per-beat audio placement using actual `perf_counter()` UI timestamps + EBU R128
+  broadcast loudness normalization (`loudnorm=I=-14:TP=-1.5:LRA=11`, 44.1 kHz stereo AAC).
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -17,119 +26,305 @@ import time
 import urllib.request
 import wave
 
+from dotenv import dotenv_values
+from google import genai
 import imageio_ffmpeg
 
-REPO_ROOT_PRE = Path(__file__).resolve().parent.parent
-os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(REPO_ROOT_PRE / ".toolchain/pw-browsers"))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(REPO_ROOT / ".toolchain/pw-browsers"))
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Page, sync_playwright  # noqa: E402
 
 APP_URL = "https://marketmind-web-ylt326l4rq-el.a.run.app"
-BRAVE_BIN = "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
-VOICE = "Samantha"
-VOICE_RATE = "182"
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 DEMO_DIR = REPO_ROOT / "demo"
 RAW_VIDEO_DIR = DEMO_DIR / "raw_video"
 AUDIO_TMP_DIR = DEMO_DIR / "audio_tmp"
 OUT_MP4 = DEMO_DIR / "marketmind_demo.mp4"
 OUT_THUMB = DEMO_DIR / "marketmind_thumbnail.png"
+SAMPLE_RATE = 44100
 
-SCENES = [
+BEATS: list[tuple[str, str]] = [
     (
-        "scene1_intro",
-        "Welcome to MarketMind AI, an event-driven quantitative research workbench and live trading co-pilot for twenty NSE NIFTY 50 large caps. "
-        "Here on the live Cloud Run deployment, Gemini 3.8 Flash continuously classifies corporate announcements and news headlines, "
-        "while every return, volume ratio, transaction cost, and exit signal is computed deterministically in Python.",
+        "beat01_intro",
+        "Welcome to MarketMind AI, an event-driven quantitative research workbench and live risk co-pilot for twenty NSE NIFTY 50 equities. "
+        "Even on the weekend when NSE cash trading is closed, our Cloud Run workbench stays live—classifying corporate filings with Gemini while computing every return, volume ratio, and exit signal deterministically in Python.",
     ),
     (
-        "scene2_desk",
-        "In Tab 1, the Live Trade Desk answers what to buy, when to enter, and when to pull out. "
-        "Traders configure their max bearable loss percent, peak-reached profit-lock arming threshold, trailing pullback trigger, and news lookback window. "
-        "Let's track a paper trade on a top setup and open the interactive What-If simulator. "
-        "As the simulated stock climbs past two percent, Trailing Profit-Lock arms automatically. "
-        "When price pulls back from its peak, MarketMind immediately flags Sell Now to lock profit, "
-        "and if price breaches the hard stop-loss, it issues a red Sell Now alert. Let's remove the sample paper trade to leave the desk clean.",
+        "beat02_risk_rules",
+        "In Tab 1, traders configure strict risk guardrails before placing any trade: a three percent max bearable loss, a two percent profit-lock activation threshold, and a one-point-five percent pullback trigger, saved directly to cloud storage.",
     ),
     (
-        "scene3_watchlist",
-        "Tab 2 displays the twenty NSE watchlist stocks with fifteen-second live prices, Nifty 50 relative momentum, twenty-day volatility, abnormal volume, and extracted catalyst counts.",
+        "beat03_open_position",
+        "Filtering Live Trade Ideas to Buy Setups isolates stocks backed by fresh catalysts and abnormal volume. "
+        "Let's track a paper position on a live setup and open the interactive What-If simulator to stress-test intraday price swings right over the weekend.",
     ),
     (
-        "scene4_events",
-        "Tab 3 streams thousands of deduplicated, Gemini-structured corporate events aligned to exact NSE sessions, enforcing a strict fifteen-thirty IST post-close rule to eliminate look-ahead bias.",
+        "beat04_whatif_arm",
+        "Watch as we simulate a five percent rally above entry: the moment gains cross two percent, MarketMind automatically arms the green Trailing Profit-Lock floor right beneath the new peak.",
     ),
     (
-        "scene5_study",
-        "Clicking any event opens Tab 4, computing market-model abnormal returns and CAR significance tests strictly prior to the headline. "
-        "We can also request a grounded Gemini explanation that cites exact pre-computed metrics and statistical caveats.",
+        "beat05_whatif_pullback",
+        "When price pulls back more than one-point-five percent off that peak, the advisor immediately triggers an amber Sell Now alert, locking in net profit before a winning breakout reverses.",
     ),
     (
-        "scene6_backtest_risk",
-        "Finally, Tab 5 runs an out-of-sample backtest with full Indian delivery charges including STT, stamp duty, GST, and DP fees, "
-        "while Tab 6 transparently documents survivorship bias, feed limits, and research-only disclosures. Thanks for watching MarketMind AI.",
+        "beat06_whatif_stoploss",
+        "And if the stock drops past our three percent max loss limit, a pulsing red Sell Now stop-loss alert fires immediately, accounting for statutory Indian delivery charges. Let's remove this test trade to keep the desk clean.",
+    ),
+    (
+        "beat07_watchlist",
+        "Tab 2 monitors all twenty NIFTY 50 large caps with fifteen-second quote polling, twenty-day relative momentum versus Nifty 50, annualized volatility, and causal abnormal volume.",
+    ),
+    (
+        "beat08_events",
+        "Tab 3 filters over four thousand deduplicated corporate events classified blindly by Gemini. "
+        "Filtering for positive M and A catalysts shows exact session alignment under NSE's three-thirty PM IST cutoff, preventing post-close look-ahead bias.",
+    ),
+    (
+        "beat09_study_explain",
+        "Selecting an event opens Tab 4, computing market-model CAR curves and Wilcoxon significance tests strictly prior to the headline, while Gemini generates a live research brief grounded purely in those computed Python metrics.",
+    ),
+    (
+        "beat10_backtest",
+        "Tab 5 runs a chronological out-of-sample backtest entering strictly at next-day open prices and deducting Indian STT, stamp duty, GST, and DP fees—proving why realistic cost modeling and selective filtering are essential.",
+    ),
+    (
+        "beat11_outro",
+        "Finally, Tab 6 transparently documents survivorship bias, feed limits, and research-only disclosures. Thank you for watching MarketMind AI.",
     ),
 ]
 
+CURSOR_INIT_JS = """
+(() => {
+  const installCursor = () => {
+    if (document.getElementById('__mm_cursor')) return;
+    const c = document.createElement('div');
+    c.id = '__mm_cursor';
+    Object.assign(c.style, {
+      position: 'fixed',
+      left: '640px',
+      top: '360px',
+      width: '22px',
+      height: '22px',
+      borderRadius: '50%',
+      background: 'rgba(56, 189, 248, 0.35)',
+      border: '2.5px solid #38bdf8',
+      boxShadow: '0 0 14px rgba(56, 189, 248, 0.85)',
+      pointerEvents: 'none',
+      zIndex: '2147483647',
+      transform: 'translate(-50%, -50%)',
+      transition: 'left 0.22s cubic-bezier(0.22,1,0.36,1), top 0.22s cubic-bezier(0.22,1,0.36,1), transform 0.12s ease',
+    });
+    document.body.appendChild(c);
 
-def synthesize_audio(scenes: list[tuple[str, str]], out_wav: Path, pause_sec: float = 0.55) -> dict[str, float]:
-    """Generate per-scene WAV files via macOS `say` + `afconvert`, concatenate with pauses, and return scene durations."""
+    window.addEventListener('mousemove', (e) => {
+      c.style.left = e.clientX + 'px';
+      c.style.top = e.clientY + 'px';
+    }, true);
+
+    window.addEventListener('mousedown', (e) => {
+      c.style.transform = 'translate(-50%, -50%) scale(0.72)';
+      const r = document.createElement('div');
+      Object.assign(r.style, {
+        position: 'fixed',
+        left: e.clientX + 'px',
+        top: e.clientY + 'px',
+        width: '14px',
+        height: '14px',
+        borderRadius: '50%',
+        border: '2px solid #34d399',
+        pointerEvents: 'none',
+        zIndex: '2147483646',
+        transform: 'translate(-50%, -50%) scale(1)',
+        opacity: '0.95',
+        transition: 'transform 0.45s ease-out, opacity 0.45s ease-out',
+      });
+      document.body.appendChild(r);
+      requestAnimationFrame(() => {
+        r.style.transform = 'translate(-50%, -50%) scale(3.4)';
+        r.style.opacity = '0';
+      });
+      setTimeout(() => r.remove(), 500);
+    }, true);
+
+    window.addEventListener('mouseup', () => {
+      c.style.transform = 'translate(-50%, -50%) scale(1)';
+    }, true);
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', installCursor);
+  } else {
+    installCursor();
+  }
+})();
+"""
+
+
+def get_gemini_key() -> str:
+    cfg = dotenv_values(REPO_ROOT / ".env")
+    return (cfg.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip()
+
+
+def synthesize_beats(beats: list[tuple[str, str]], ffmpeg_exe: str) -> dict[str, tuple[Path, float]]:
+    """Synthesize each beat to 44.1 kHz 16-bit mono PCM WAV via Gemini 3.8 Flash TTS (fallback: macOS say)."""
     AUDIO_TMP_DIR.mkdir(parents=True, exist_ok=True)
-    durations: dict[str, float] = {}
-    pcm_chunks: list[bytes] = []
-    params: tuple | None = None
+    api_key = get_gemini_key()
+    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"}) if api_key else None
 
-    for key, text in scenes:
-        aiff_path = AUDIO_TMP_DIR / f"{key}.aiff"
-        wav_path = AUDIO_TMP_DIR / f"{key}.wav"
+    out: dict[str, tuple[Path, float]] = {}
+    for key, text in beats:
+        raw_path = AUDIO_TMP_DIR / f"{key}_raw.wav"
+        norm_path = AUDIO_TMP_DIR / f"{key}_44k.wav"
+
+        used_gemini = False
+        if client is not None:
+            for model_id in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"):
+                try:
+                    interaction = client.interactions.create(
+                        model=model_id,
+                        input=[
+                            {
+                                "type": "user_input",
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": text,
+                                        "annotations": [
+                                            {
+                                                "type": "speech_metadata",
+                                                "style": "confident, crisp, energetic fintech presenter",
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                        response_format={"type": "audio"},
+                        generation_config={"speech_config": [{"voice": "Kore"}]},
+                    )
+                    if interaction.output_audio and interaction.output_audio.data:
+                        raw_path.write_bytes(base64.b64decode(interaction.output_audio.data))
+                        used_gemini = True
+                        print(f"  [TTS:{model_id}] {key} synthesized.", flush=True)
+                        break
+                except Exception as exc:
+                    print(f"  [TTS:{model_id}] warning on {key}: {exc}", flush=True)
+                    time.sleep(1.0)
+
+        if not used_gemini:
+            aiff_path = AUDIO_TMP_DIR / f"{key}.aiff"
+            subprocess.run(["/usr/bin/say", "-v", "Samantha", "-r", "184", "-o", str(aiff_path), text], check=True)
+            raw_path = aiff_path
+            print(f"  [TTS:macOS-say] {key} synthesized.", flush=True)
+
+        # Normalize sample rate & trim trailing/leading dead silence per clip
         subprocess.run(
-            ["/usr/bin/say", "-v", VOICE, "-r", VOICE_RATE, "-o", str(aiff_path), text],
+            [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                str(raw_path),
+                "-af",
+                "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-48dB,areverse,silenceremove=start_periods=1:start_silence=0.08:start_threshold=-48dB,areverse",
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(norm_path),
+            ],
             check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-        subprocess.run(
-            ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@22050", "-c", "1", str(aiff_path), str(wav_path)],
-            check=True,
-        )
+
+        with wave.open(str(norm_path), "rb") as wf:
+            dur = wf.getnframes() / float(wf.getframerate())
+        out[key] = (norm_path, dur)
+    return out
+
+
+def build_synced_master_wav(
+    beat_files: dict[str, tuple[Path, float]],
+    beat_starts: dict[str, float],
+    total_duration: float,
+    out_wav: Path,
+) -> None:
+    """Place each beat's PCM samples at the exact recorded UI timestamp (`beat_starts[key]`)."""
+    total_samples = int((total_duration + 1.0) * SAMPLE_RATE)
+    timeline = bytearray(total_samples * 2)  # 16-bit little-endian mono
+
+    cursor_sample = 0
+    for key, (wav_path, _) in beat_files.items():
+        start_sec = max(0.0, beat_starts.get(key, 0.0))
+        start_sample = max(cursor_sample, int(start_sec * SAMPLE_RATE))
         with wave.open(str(wav_path), "rb") as wf:
-            if params is None:
-                params = wf.getparams()
-            n_frames = wf.getnframes()
-            fr = wf.getframerate()
-            pcm_chunks.append(wf.readframes(n_frames))
-            silence_frames = int(fr * pause_sec)
-            pcm_chunks.append(b"\x00\x00" * silence_frames)
-            durations[key] = (n_frames / float(fr)) + pause_sec
+            pcm = wf.readframes(wf.getnframes())
+        n_samples = len(pcm) // 2
+        end_sample = start_sample + n_samples
+        if end_sample * 2 > len(timeline):
+            timeline.extend(b"\x00" * (end_sample * 2 - len(timeline)))
+        timeline[start_sample * 2 : end_sample * 2] = pcm
+        cursor_sample = end_sample + int(0.12 * SAMPLE_RATE)
 
-    assert params is not None
     with wave.open(str(out_wav), "wb") as out_wf:
-        out_wf.setnchannels(params.nchannels)
-        out_wf.setsampwidth(params.sampwidth)
-        out_wf.setframerate(params.framerate)
-        out_wf.writeframes(b"".join(pcm_chunks))
-    return durations
+        out_wf.setnchannels(1)
+        out_wf.setsampwidth(2)
+        out_wf.setframerate(SAMPLE_RATE)
+        out_wf.writeframes(bytes(timeline))
 
 
-def pace_scene(start_t: float, target_dur: float) -> None:
-    remaining = target_dur - (time.perf_counter() - start_t)
-    if remaining > 0.1:
-        time.sleep(remaining)
+def move_and_click(page: Page, locator, pause_before: float = 0.28, pause_after: float = 0.35) -> None:
+    el = locator.first
+    el.scroll_into_view_if_needed(timeout=10000)
+    time.sleep(0.15)
+    box = el.bounding_box()
+    if box:
+        cx = box["x"] + box["width"] * 0.5
+        cy = box["y"] + box["height"] * 0.5
+        page.mouse.move(cx, cy, steps=14)
+        time.sleep(pause_before)
+        page.mouse.click(cx, cy)
+    else:
+        el.click()
+    time.sleep(pause_after)
 
 
-def set_react_range_value(page, locator, value: float) -> None:
-    locator.evaluate(
-        """(el, val) => {
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-            setter.call(el, String(val));
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-        }""",
-        value,
-    )
+def animate_slider(page: Page, slider_loc, start_val: float, end_val: float, duration_sec: float = 1.6, steps: int = 18) -> None:
+    slider = slider_loc.first
+    slider.scroll_into_view_if_needed()
+    box = slider.bounding_box()
+    s_min = float(slider.get_attribute("min") or 100.0)
+    s_max = float(slider.get_attribute("max") or 200.0)
+    span = max(s_max - s_min, 0.01)
+
+    for i in range(1, steps + 1):
+        val = round(start_val + (end_val - start_val) * (i / steps), 2)
+        if box:
+            ratio = max(0.0, min(1.0, (val - s_min) / span))
+            px = box["x"] + 8 + ratio * max(10.0, box["width"] - 16)
+            py = box["y"] + box["height"] * 0.5
+            page.mouse.move(px, py, steps=2)
+        slider.evaluate(
+            """(el, v) => {
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(el, String(v));
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            }""",
+            val,
+        )
+        time.sleep(duration_sec / steps)
+
+
+def wait_until_beat_done(action_start_perf: float, beat_dur: float, pad: float = 0.35) -> None:
+    elapsed = time.perf_counter() - action_start_perf
+    rem = (beat_dur + pad) - elapsed
+    if rem > 0.02:
+        time.sleep(rem)
 
 
 def ensure_clean_open_positions() -> None:
-    """Guarantee no leftover demo position remains open on the live Cloud Run app."""
     try:
         data = json.loads(urllib.request.urlopen(f"{APP_URL}/api/trader/desk", timeout=15).read().decode())
         for pos in data.get("open_positions", []):
@@ -141,15 +336,24 @@ def ensure_clean_open_positions() -> None:
 
 def main() -> None:
     DEMO_DIR.mkdir(parents=True, exist_ok=True)
-    if RAW_VIDEO_DIR.exists():
-        shutil.rmtree(RAW_VIDEO_DIR)
+    shutil.rmtree(RAW_VIDEO_DIR, ignore_errors=True)
+    shutil.rmtree(AUDIO_TMP_DIR, ignore_errors=True)
     RAW_VIDEO_DIR.mkdir(parents=True, exist_ok=True)
 
-    narration_wav = DEMO_DIR / "narration.wav"
-    durations = synthesize_audio(SCENES, narration_wav, pause_sec=0.55)
-    print("Synthesized audio scene durations (s):", {k: round(v, 2) for k, v in durations.items()})
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    ensure_clean_open_positions()
 
-    video_path: Path | None = None
+    print("1. Synthesizing per-beat narration audio...", flush=True)
+    beat_files = synthesize_beats(BEATS, ffmpeg_exe)
+    for k, (_, d) in beat_files.items():
+        print(f"   {k}: {d:.2f}s", flush=True)
+
+    beat_starts: dict[str, float] = {}
+    raw_webm: Path | None = None
+    trim_offset = 0.0
+    total_timeline_dur = 0.0
+
+    print("2. Recording live interactive walkthrough on Cloud Run...", flush=True)
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(
@@ -158,140 +362,218 @@ def main() -> None:
             )
             context = browser.new_context(
                 viewport={"width": 1280, "height": 720},
+                device_scale_factor=1,
                 record_video_dir=str(RAW_VIDEO_DIR),
                 record_video_size={"width": 1280, "height": 720},
             )
+            context.add_init_script(CURSOR_INIT_JS)
+            video_epoch = time.perf_counter()
             page = context.new_page()
 
-            # SCENE 1: Intro & Status Strip
-            t0 = time.perf_counter()
+            # Pre-load fully BEFORE marking t=0 so we trim any white/loading frames cleanly!
             page.goto(APP_URL, wait_until="networkidle", timeout=45000)
-            if page.locator("text=API Error:").is_visible():
-                page.reload(wait_until="networkidle", timeout=45000)
-            page.get_by_text("Your Risk Management Rules").wait_for(timeout=20000)
+            page.get_by_text("Your Risk Management Rules").wait_for(timeout=25000)
+            page.mouse.move(640, 140)
             time.sleep(0.8)
             page.screenshot(path=str(OUT_THUMB))
-            page.mouse.wheel(0, 120)
-            pace_scene(t0, durations["scene1_intro"])
 
-            # SCENE 2: Trade Desk — Risk Rules, Track Paper Buy, What-If Simulator, Cleanup
-            t0 = time.perf_counter()
-            page.evaluate("window.scrollTo({ top: 340, behavior: 'smooth' })")
-            time.sleep(2.5)
-            page.evaluate("window.scrollTo({ top: 900, behavior: 'smooth' })")
-            time.sleep(1.5)
+            demo_t0 = time.perf_counter()
+            trim_offset = max(0.0, demo_t0 - video_epoch)
+            print(f"   Page preloaded cleanly (trim_offset={trim_offset:.2f}s).", flush=True)
+
+            def mark_beat(key: str) -> float:
+                now_p = time.perf_counter()
+                beat_starts[key] = now_p - demo_t0
+                print(f"   -> {key} @ {beat_starts[key]:.2f}s", flush=True)
+                return now_p
+
+            # BEAT 1: Intro & Live Weekend Refresh
+            t_b = mark_beat("beat01_intro")
+            time.sleep(1.0)
+            refresh_btn = page.locator("button:has-text('Refresh Live Now')")
+            if refresh_btn.count() > 0 and refresh_btn.first.is_visible():
+                move_and_click(page, refresh_btn, pause_before=0.35, pause_after=0.8)
+            # Hover across the 4 KPI cards
+            page.mouse.move(220, 210, steps=14)
+            time.sleep(0.9)
+            page.mouse.move(500, 210, steps=14)
+            time.sleep(0.9)
+            page.mouse.move(790, 210, steps=14)
+            wait_until_beat_done(t_b, beat_files["beat01_intro"][1])
+
+            # BEAT 2: Risk Management Rules
+            t_b = mark_beat("beat02_risk_rules")
+            page.evaluate("window.scrollTo({ top: 260, behavior: 'smooth' })")
+            time.sleep(0.8)
+            # Highlight Max Loss, Profit-Lock Arm, Pullback inputs, then click Save Risk Rules
+            max_loss_in = page.locator("form input[type='number']").nth(1)
+            move_and_click(page, max_loss_in, pause_before=0.25, pause_after=0.4)
+            trail_arm_in = page.locator("form input[type='number']").nth(2)
+            move_and_click(page, trail_arm_in, pause_before=0.25, pause_after=0.4)
+            save_risk_btn = page.locator("button:has-text('Save Risk Rules')")
+            move_and_click(page, save_risk_btn, pause_before=0.3, pause_after=0.8)
+            wait_until_beat_done(t_b, beat_files["beat02_risk_rules"][1])
+
+            # BEAT 3: Filter Buy Setups & Open Live Paper Position + Open What-If
+            t_b = mark_beat("beat03_open_position")
+            page.evaluate("window.scrollTo({ top: 760, behavior: 'smooth' })")
+            time.sleep(0.7)
+            buy_filter_btn = page.locator("button:has-text('Buy Setups')")
+            if buy_filter_btn.count() > 0 and buy_filter_btn.first.is_visible():
+                move_and_click(page, buy_filter_btn, pause_before=0.25, pause_after=0.7)
             track_btn = page.locator("button:has-text('Track / Buy @')").first
-            track_btn.scroll_into_view_if_needed()
-            track_btn.click()
+            move_and_click(page, track_btn, pause_before=0.35, pause_after=0.9)
             what_if_btn = page.get_by_role("button", name="Test What-If Price").first
             what_if_btn.wait_for(timeout=15000)
-            page.evaluate("window.scrollTo({ top: 680, behavior: 'smooth' })")
-            time.sleep(0.8)
-            what_if_btn.click()
+            page.evaluate("window.scrollTo({ top: 520, behavior: 'smooth' })")
+            time.sleep(0.6)
+            move_and_click(page, what_if_btn, pause_before=0.3, pause_after=0.6)
             slider = page.locator("input[type='range']").last
             slider.wait_for(timeout=10000)
-            s_min = float(slider.get_attribute("min") or 100)
-            s_max = float(slider.get_attribute("max") or 200)
-            entry_approx = s_min / 0.88
-            time.sleep(1.2)
-            # Arm peak at +5%
-            set_react_range_value(page, slider, round(entry_approx * 1.05, 1))
-            time.sleep(2.2)
-            # Pull back -3% from peak -> triggers SELL NOW — Lock Profit
-            set_react_range_value(page, slider, round(entry_approx * 1.015, 1))
-            time.sleep(2.5)
-            # Drop below -4.5% -> triggers SELL NOW — Max Loss Limit Hit
-            set_react_range_value(page, slider, round(max(s_min, entry_approx * 0.955), 1))
-            time.sleep(2.2)
-            # Cleanly remove temporary paper position
+            s_min = float(slider.get_attribute("min") or 100.0)
+            entry_px = round(s_min / 0.88, 2)
+            wait_until_beat_done(t_b, beat_files["beat03_open_position"][1])
+
+            # BEAT 4: Rally +5.0% -> Trailing Profit-Lock Arms (Emerald Green)
+            t_b = mark_beat("beat04_whatif_arm")
+            peak_px = round(entry_px * 1.05, 1)
+            animate_slider(page, slider, entry_px, peak_px, duration_sec=2.0, steps=22)
+            wait_until_beat_done(t_b, beat_files["beat04_whatif_arm"][1])
+
+            # BEAT 5: Pullback from Peak -> Amber SELL NOW Lock Profit
+            t_b = mark_beat("beat05_whatif_pullback")
+            pullback_px = round(entry_px * 1.028, 1)  # ~2.1% drop from 1.05 peak (>1.5% trigger)
+            animate_slider(page, slider, peak_px, pullback_px, duration_sec=1.6, steps=18)
+            wait_until_beat_done(t_b, beat_files["beat05_whatif_pullback"][1])
+
+            # BEAT 6: Drop below -3% Stop-Loss -> Red SELL NOW Max Loss Limit Hit, then Remove
+            t_b = mark_beat("beat06_whatif_stoploss")
+            stop_px = round(max(s_min, entry_px * 0.958), 1)
+            animate_slider(page, slider, pullback_px, stop_px, duration_sec=1.8, steps=20)
+            time.sleep(2.4)
             remove_btn = page.get_by_role("button", name="Remove").first
-            remove_btn.click()
-            time.sleep(1.2)
-            pace_scene(t0, durations["scene2_desk"])
+            move_and_click(page, remove_btn, pause_before=0.3, pause_after=0.6)
+            # Reset Buy Setups filter back to All (20)
+            all_ideas_btn = page.locator("button:has-text('All (20)')")
+            if all_ideas_btn.count() > 0 and all_ideas_btn.first.is_visible():
+                all_ideas_btn.first.click()
+            wait_until_beat_done(t_b, beat_files["beat06_whatif_stoploss"][1])
 
-            # SCENE 3: Watchlist
-            t0 = time.perf_counter()
+            # BEAT 7: Tab 2 — 20-Stock NSE Watchlist
+            t_b = mark_beat("beat07_watchlist")
             page.evaluate("window.scrollTo({ top: 0, behavior: 'smooth' })")
-            page.locator("button:has-text('2. Watchlist')").click()
+            time.sleep(0.4)
+            move_and_click(page, page.locator("button:has-text('2. Watchlist')"), pause_before=0.25, pause_after=0.7)
             page.get_by_text("RELIANCE").first.wait_for(timeout=15000)
+            time.sleep(1.0)
+            page.evaluate("window.scrollTo({ top: 420, behavior: 'smooth' })")
             time.sleep(1.8)
-            page.evaluate("window.scrollTo({ top: 520, behavior: 'smooth' })")
-            time.sleep(2.0)
+            page.mouse.move(1080, 440, steps=14)
+            time.sleep(1.0)
             page.evaluate("window.scrollTo({ top: 0, behavior: 'smooth' })")
-            pace_scene(t0, durations["scene3_watchlist"])
+            wait_until_beat_done(t_b, beat_files["beat07_watchlist"][1])
 
-            # SCENE 4: Event Feed
-            t0 = time.perf_counter()
-            page.locator("button:has-text('3. Event Feed')").click()
+            # BEAT 8: Tab 3 — Event Feed Filtering (M&A + Positive)
+            t_b = mark_beat("beat08_events")
+            move_and_click(page, page.locator("button:has-text('3. Event Feed')"), pause_before=0.25, pause_after=0.8)
             page.locator("text=AbnVol:").first.wait_for(timeout=15000)
-            time.sleep(2.0)
-            page.evaluate("window.scrollTo({ top: 450, behavior: 'smooth' })")
-            time.sleep(2.0)
-            pace_scene(t0, durations["scene4_events"])
+            type_sel = page.locator("select").nth(1)
+            dir_sel = page.locator("select").nth(2)
+            move_and_click(page, type_sel, pause_before=0.2, pause_after=0.2)
+            type_sel.select_option("m_and_a")
+            time.sleep(0.8)
+            dir_sel.select_option("positive")
+            time.sleep(1.4)
+            page.evaluate("window.scrollTo({ top: 260, behavior: 'smooth' })")
+            wait_until_beat_done(t_b, beat_files["beat08_events"][1])
 
-            # SCENE 5: Event Study & Grounded Gemini Explanation
-            t0 = time.perf_counter()
-            page.evaluate("window.scrollTo({ top: 0, behavior: 'smooth' })")
-            time.sleep(0.5)
-            page.locator("text=AbnVol:").first.click()
+            # BEAT 9: Tab 4 — Event Study CAR Curve + Live Grounded Gemini Explanation
+            t_b = mark_beat("beat09_study_explain")
+            # Click first event card that has a real 2026/2025 D0 trading date (no missing_event_date!)
+            valid_cards = page.locator("div.cursor-pointer:has-text('D0: 202')")
+            target_card = valid_cards.first if valid_cards.count() > 0 else page.locator("text=AbnVol:").first
+            move_and_click(page, target_card, pause_before=0.25, pause_after=0.6)
             page.get_by_text("Market-Model CAR Curve").wait_for(timeout=20000)
-            time.sleep(1.5)
+            page.evaluate("window.scrollTo({ top: 180, behavior: 'smooth' })")
+            time.sleep(0.5)
             explain_btn = page.locator("button:has-text('Explain')").first
-            if explain_btn.is_visible():
-                explain_btn.click()
+            if explain_btn.count() > 0 and explain_btn.is_visible():
+                move_and_click(page, explain_btn, pause_before=0.2, pause_after=0.4)
                 try:
-                    page.locator("div:has-text('Grounded Research Explanation') ul li").first.wait_for(timeout=20000)
+                    page.locator("ul.list-disc li, div:has-text('Grounded Research Explanation') li").first.wait_for(timeout=14000)
                 except Exception:
                     pass
-            time.sleep(1.5)
-            page.evaluate("window.scrollTo({ top: 420, behavior: 'smooth' })")
-            pace_scene(t0, durations["scene5_study"])
+            time.sleep(1.4)
+            page.evaluate("window.scrollTo({ top: 430, behavior: 'smooth' })")
+            wait_until_beat_done(t_b, beat_files["beat09_study_explain"][1])
 
-            # SCENE 6: Strategy Backtest & OOS + Risk Disclosures
-            t0 = time.perf_counter()
+            # BEAT 10: Tab 5 — Out-of-Sample Strategy Backtest & Indian Costs
+            t_b = mark_beat("beat10_backtest")
             page.evaluate("window.scrollTo({ top: 0, behavior: 'smooth' })")
-            page.locator("button:has-text('5. Strategy Backtest')").click()
+            time.sleep(0.4)
+            move_and_click(page, page.locator("button:has-text('5. Strategy Backtest')"), pause_before=0.25, pause_after=0.6)
             page.get_by_text("Out-of-Sample").first.wait_for(timeout=25000)
-            time.sleep(2.0)
-            page.evaluate("window.scrollTo({ top: 460, behavior: 'smooth' })")
-            time.sleep(3.5)
-            page.evaluate("window.scrollTo({ top: 0, behavior: 'smooth' })")
-            page.locator("button:has-text('6. Risk Profile')").click()
-            page.get_by_text("Methodological Disclosures & Risk Profile").wait_for(timeout=10000)
-            pace_scene(t0, durations["scene6_backtest_risk"])
+            time.sleep(1.4)
+            page.evaluate("window.scrollTo({ top: 380, behavior: 'smooth' })")
+            time.sleep(2.2)
+            page.mouse.move(960, 470, steps=14)
+            wait_until_beat_done(t_b, beat_files["beat10_backtest"][1])
 
+            # BEAT 11: Tab 6 — Risk Profile & Disclosures Outro
+            t_b = mark_beat("beat11_outro")
+            page.evaluate("window.scrollTo({ top: 0, behavior: 'smooth' })")
+            time.sleep(0.4)
+            move_and_click(page, page.locator("button:has-text('6. Risk Profile')"), pause_before=0.25, pause_after=0.6)
+            page.get_by_text("Methodological Disclosures & Risk Profile").wait_for(timeout=10000)
+            wait_until_beat_done(t_b, beat_files["beat11_outro"][1], pad=1.0)
+
+            total_timeline_dur = time.perf_counter() - demo_t0
             video = page.video
             context.close()
             if video:
-                video_path = Path(video.path())
+                raw_webm = Path(video.path())
             browser.close()
     finally:
         ensure_clean_open_positions()
 
-    if not video_path or not video_path.exists():
-        raise RuntimeError("Playwright failed to save raw recorded video.")
+    if not raw_webm or not raw_webm.exists():
+        raise RuntimeError("Playwright failed to produce recorded video.")
 
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    print("3. Building sample-accurate synced master narration track...", flush=True)
+    master_wav = DEMO_DIR / "narration_synced.wav"
+    build_synced_master_wav(beat_files, beat_starts, total_timeline_dur, master_wav)
+
+    print("4. Encoding 720p H.264 MP4 + EBU R128 broadcast loudness-normalized stereo audio (-14 LUFS)...", flush=True)
     subprocess.run(
         [
             ffmpeg_exe,
             "-y",
+            "-ss",
+            f"{trim_offset:.3f}",
             "-i",
-            str(video_path),
+            str(raw_webm),
             "-i",
-            str(narration_wav),
+            str(master_wav),
+            "-filter_complex",
+            "[1:a]loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=44100:channel_layouts=stereo[aout]",
+            "-map",
+            "0:v:0",
+            "-map",
+            "[aout]",
             "-c:v",
             "libx264",
             "-pix_fmt",
             "yuv420p",
+            "-r",
+            "30",
             "-preset",
             "medium",
             "-crf",
-            "22",
+            "20",
             "-c:a",
             "aac",
             "-b:a",
-            "128k",
+            "192k",
             "-movflags",
             "+faststart",
             "-shortest",
@@ -302,11 +584,10 @@ def main() -> None:
 
     shutil.rmtree(RAW_VIDEO_DIR, ignore_errors=True)
     shutil.rmtree(AUDIO_TMP_DIR, ignore_errors=True)
-    if narration_wav.exists():
-        narration_wav.unlink()
+    master_wav.unlink(missing_ok=True)
 
-    print(f"Saved narrated demo video: {OUT_MP4} ({OUT_MP4.stat().st_size / (1024 * 1024):.2f} MB)")
-    print(f"Saved thumbnail: {OUT_THUMB}")
+    size_mb = OUT_MP4.stat().st_size / (1024 * 1024)
+    print(f"SUCCESS: Saved {OUT_MP4} ({size_mb:.2f} MB, duration ~{total_timeline_dur:.1f}s)")
 
 
 if __name__ == "__main__":
