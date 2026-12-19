@@ -1,7 +1,9 @@
 # MarketMind AI: Event-Driven Quantitative Research & Live Risk Co-Pilot for Indian Equities
 
-**Live Cloud Run Workbench:** https://marketmind-web-ylt326l4rq-el.a.run.app  
-**Core Stack:** Gemini 3.8 Flash (`google-genai`), Python 3.14, FastAPI, Pandas/NumPy/SciPy, SQLite WAL + Apache Parquet, Google Cloud Storage, Next.js 15, Google Cloud Run (`asia-south1`)
+- **Live Project Link (Cloud Run):** https://marketmind-web-ylt326l4rq-el.a.run.app *(Mirror: https://marketmind-ai.vercel.app)*
+- **Public Demo Video (YouTube):** https://www.youtube.com/watch?v=5NSyFabwfYM
+- **Public GitHub Repo:** https://github.com/Smarth-Bansal/marketmind-ai
+- **Focus Theme & Stack:** Finance & AI for India | Google AI Studio (`google-genai` SDK, `gemini-3.8-flash`), Python 3.14, FastAPI, Pandas/NumPy/SciPy, SQLite WAL + Parquet, GCS, Next.js 15, Cloud Run (`asia-south1`)
 
 ---
 
@@ -81,7 +83,7 @@ To answer "what to buy, when to enter, and when to pull out" in live sessions, `
 
 MarketMind AI runs on **Google Cloud Run** (`marketmind-web` Next.js 15 proxy + `marketmind-api` FastAPI backend on `2 vCPU / 2 GiB`, `--cpu-boost`), syncing SQLite WAL (`marketmind.db`, ~22 MB) and `prices.parquet` to **Google Cloud Storage** (`storage_gcs.py`) via atomic `sqlite3.backup()` snapshots.
 
-Early profiling revealed `HTTP 429` bursts when five simultaneous frontend requests hit a `1 vCPU` container running per-request `init_db()` writes, Parquet disk reloads, and 13,271-row `iterrows()` loops. By caching DB initialization per inode, caching Parquet/signal lookups in memory by `(path, mtime_ns, size)`, vectorizing `backtest.py` with NumPy, pushing SQL `WHERE`/`LIMIT` and `ROW_NUMBER()` queries into indexed SQLite, enabling GZip compression, and lazy-loading tabs in the UI, deployed latency dropped dramatically:
+Early profiling revealed `HTTP 429` bursts when concurrent frontend requests triggered redundant `init_db()` writes, Parquet disk reloads, and row-by-row `iterrows()` loops. By caching DB initialization per inode, caching Parquet/signal lookups by file metadata, vectorizing `backtest.py` with NumPy, pushing `WHERE`/`LIMIT` and `ROW_NUMBER()` queries into indexed SQLite, enabling GZip, and lazy-loading UI tabs, deployed latency dropped sharply:
 
 - **Concurrent Initial Mount (`status` + `trader/desk` + `watchlist`):** `0.183s` total (`0` errors)
 - **`GET /api/trader/desk`:** `0.148s` (down from `0.52s`)
@@ -94,6 +96,6 @@ Early profiling revealed `HTTP 429` bursts when five simultaneous frontend reque
 
 ## 7. Limitations, Testing & Future Work
 
-Every core invariant is verified by **`29 / 29` passing pytest tests** covering statistical leakage guards, Indian cost arithmetic, event alignment, trailing profit-locks, batched Gemini extraction, and end-to-end API endpoints, alongside a clean Next.js TypeScript production build. Important caveats remain transparently disclosed in-app: the 20-stock watchlist carries NIFTY 50 survivorship bias, Yahoo Finance intraday quotes can lag ~15 minutes, and free NSE/media RSS feeds cover rolling recent windows. Future work includes full multi-year NSE corporate archive backfill, sector-neutral factor controls, and optional webhook exit alerts triggered whenever live stop-loss or peak-pullback thresholds fire.
+Every core invariant is verified by **`29 / 29` passing pytest tests** covering leakage guards, Indian cost arithmetic, event alignment, trailing profit-locks, batched Gemini extraction, and API endpoints, alongside a clean Next.js TypeScript production build. Caveats remain transparently disclosed in-app: the 20-stock watchlist carries NIFTY 50 survivorship bias, Yahoo Finance intraday quotes can lag ~15 minutes, and free RSS feeds cover rolling windows. Future work includes multi-year NSE archive backfill, sector-neutral factor controls, and webhook exit alerts.
 
 MarketMind AI demonstrates that pairing **Gemini 3.8 Flash** strictly as a structured text parser with a **leak-proof Python quantitative engine** and **automated stop-loss/profit-lock discipline** delivers a fast, honest, research-grade co-pilot for Indian equities.

@@ -1,6 +1,11 @@
 # MarketMind AI
 
-An event-driven quantitative research agent for Indian equities (20 NSE NIFTY 50 large caps + Nifty 50 benchmark). It turns corporate announcements and financial news headlines into testable trading hypotheses backed by deterministic Python calculations.
+**Live Cloud Run App:** https://marketmind-web-ylt326l4rq-el.a.run.app  
+**Vercel Mirror:** https://marketmind-ai.vercel.app  
+**Demo Video (YouTube):** https://www.youtube.com/watch?v=5NSyFabwfYM  
+**GitHub Repository:** https://github.com/Smarth-Bansal/marketmind-ai
+
+An event-driven quantitative research agent and live risk co-pilot for Indian equities (20 NSE NIFTY 50 large caps + Nifty 50 benchmark). It turns corporate announcements and financial news headlines into testable trading hypotheses backed by deterministic Python calculations.
 
 > **Research Tool Only — Not Investment Advice:** MarketMind AI is an empirical research workbench, not a stock-tip app. **Gemini only interprets text** (structured event extraction and plain-language summaries grounded in computed metrics). Every return, abnormal return, signal, statistical test, transaction cost, and backtest is computed deterministically in Python (`pandas`, `numpy`, `scipy`). Never invent data or metrics; small samples (`N < 5`) are flagged explicitly.
 

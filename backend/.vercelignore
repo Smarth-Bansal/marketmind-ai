@@ -1,0 +1,12 @@
+.venv
+.vercel
+.env*
+data/cache
+tests
+scripts
+Dockerfile
+.dockerignore
+README.md
+__pycache__
+.pytest_cache
+.DS_Store

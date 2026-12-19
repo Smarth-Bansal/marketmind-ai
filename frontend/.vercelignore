@@ -1,0 +1,7 @@
+node_modules
+.next
+.vercel
+.env*.local
+.DS_Store
+Dockerfile
+.dockerignore

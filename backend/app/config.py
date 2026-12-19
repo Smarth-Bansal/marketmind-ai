@@ -1,6 +1,7 @@
 """Application settings loaded from environment variables and .env."""
 
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -8,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent
+_IS_VERCEL = bool(os.environ.get("VERCEL"))
 
 
 class Settings(BaseSettings):
@@ -27,10 +29,10 @@ class Settings(BaseSettings):
     # Mode: live or demo (demo replays committed cached real data)
     marketmind_mode: Literal["live", "demo"] = "live"
 
-    # Storage paths
-    database_path: str = "data/cache/marketmind.db"
-    prices_parquet_path: str = "data/cache/prices.parquet"
-    raw_cache_dir: str = "data/cache/raw"
+    # Storage paths (use writable /tmp on Vercel serverless runtime)
+    database_path: str = "/tmp/marketmind/marketmind.db" if _IS_VERCEL else "data/cache/marketmind.db"
+    prices_parquet_path: str = "/tmp/marketmind/prices.parquet" if _IS_VERCEL else "data/cache/prices.parquet"
+    raw_cache_dir: str = "/tmp/marketmind/raw" if _IS_VERCEL else "data/cache/raw"
     demo_snapshot_dir: str = "data/demo_snapshot"
 
     # Quant / strategy defaults
@@ -53,11 +55,11 @@ class Settings(BaseSettings):
     # CORS / Frontend
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
-    # Live Poller & Backlog Processor Settings
-    enable_live_poller: bool = True
+    # Live Poller & Backlog Processor Settings (disabled on serverless Vercel)
+    enable_live_poller: bool = not _IS_VERCEL
     live_quote_poll_seconds: int = 15
     live_news_poll_seconds: int = 180
-    enable_backlog_processor: bool = True
+    enable_backlog_processor: bool = not _IS_VERCEL
     backlog_batch_size: int = 20
     backlog_batch_delay_seconds: float = 2.0
 

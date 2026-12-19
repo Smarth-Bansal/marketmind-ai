@@ -19,6 +19,7 @@ export npm_config_cache="$TOOLCHAIN_DIR/caches/npm"
 export NEXT_TELEMETRY_DISABLED=1
 
 export CLOUDSDK_CONFIG="$TOOLCHAIN_DIR/gcloud-config"
+export HF_HOME="$TOOLCHAIN_DIR/caches/hf"
 export XDG_CACHE_HOME="$TOOLCHAIN_DIR/xdg/cache"
 export XDG_CONFIG_HOME="$TOOLCHAIN_DIR/xdg/config"
 export XDG_DATA_HOME="$TOOLCHAIN_DIR/xdg/data"

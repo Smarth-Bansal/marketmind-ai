@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -40,7 +41,14 @@ from app.api.schemas import (
     WatchlistRowResponse,
 )
 from app.config import Settings, get_settings
-from app.db import get_connection, init_db, load_prices_parquet, save_prices_parquet, upsert_raw_items
+from app.db import (
+    get_connection,
+    init_db,
+    load_prices_parquet,
+    save_prices_parquet,
+    seed_cache_from_demo_snapshot,
+    upsert_raw_items,
+)
 from app.extraction.gemini_client import GeminiResearchClient
 from app.extraction.pipeline import run_extraction_pipeline
 from app.quant.backtest import StrategyCandidateEvent, run_backtest
@@ -92,6 +100,11 @@ class MarketMindService:
         self._last_backlog_error: str | None = None
         self._news_search_active: bool = False
         self._backlog_processor_active: bool = False
+        if os.environ.get("VERCEL") and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                seed_cache_from_demo_snapshot(self.settings)
+            except Exception:
+                pass
 
     def _invalidate_market_caches(self) -> None:
         self._prices_cache_key = None

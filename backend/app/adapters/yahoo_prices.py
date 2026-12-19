@@ -40,7 +40,8 @@ class YFinanceAdapter(MarketDataAdapter):
     def __init__(self, cache: RawResponseCache | None = None) -> None:
         self.cache = cache
         # Keep yfinance tz/cookie cache inside project directory instead of ~/Library/Caches
-        tz_dir = Path(os.environ.get("YFINANCE_TZ_CACHE_DIR", str(BACKEND_DIR / "data" / "cache" / "py-yfinance")))
+        default_tz = "/tmp/marketmind/py-yfinance" if os.environ.get("VERCEL") else str(BACKEND_DIR / "data" / "cache" / "py-yfinance")
+        tz_dir = Path(os.environ.get("YFINANCE_TZ_CACHE_DIR", default_tz))
         tz_dir.mkdir(parents=True, exist_ok=True)
         try:
             yf.set_tz_cache_location(str(tz_dir))
